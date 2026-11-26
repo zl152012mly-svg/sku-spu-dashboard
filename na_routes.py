@@ -2049,7 +2049,7 @@ def download_csv():
     writer = csv.writer(output)
     writer.writerow(['异常处理', 'SPU', '来源', '运营组', '运营', 'SPU包裹情况', 'FedEx类型', '库存状态',
                      '预计到仓时间', '上架DDL', 'SPU是否需要上架', '上架店铺', '是否完成上架',
-                     '上架说明', 'SKU数', 'SKU异常记录', '组合SKU', '无效SKU'])
+                     '上架说明', 'SKU数', 'SKU异常记录', '组合SKU', '无效SKU', 'SPU特殊备注'])
 
     inv_map = {'in_stock': '已到仓', 'in_transit': '在途', 'no_record': '无记录'}
     abnormal_map = {'normal': '正常', 'abnormal': '异常（非上架新品）'}
@@ -2103,7 +2103,8 @@ def download_csv():
             p.get('sku_count_total', len(p.get('skus', []))),
             ', '.join(a.get('sku', '') for a in p.get('sku_anomalies', [])) or '',
             ', '.join(a.get('sku', '') for a in p.get('combo_skus', [])) or '',
-            ', '.join(a.get('sku', '') for a in p.get('invalid_skus', [])) or ''
+            ', '.join(a.get('sku', '') for a in p.get('invalid_skus', [])) or '',
+            note.get('content', '')
         ])
 
     from urllib.parse import quote
@@ -2147,7 +2148,7 @@ def download_excel():
         '别名', '通知上架时间', '产品线', '候选来源',
         'SKU', 'SKU FedEx类型', '重量(lb)', '最长边(in)', '第二长边(in)',
         '长+周长(in)', '体积(cu.in)', 'SKU库存状态', '在库量', '在途信息', 'SKU异常记录',
-        '组合SKU', '无效SKU'
+        '组合SKU', '无效SKU', 'SPU特殊备注'
     ]
 
     ws.append(headers)
@@ -2216,7 +2217,7 @@ def download_excel():
                 launch_reason,
                 aliases, notify_time, lines, candidate_sources,
                 '', '', '', '', '', '', '', '', '', '', '', anomaly_text,
-                combo_text, invalid_text
+                combo_text, invalid_text, note.get('content', '')
             ])
             continue
 
@@ -2249,7 +2250,8 @@ def download_excel():
                 transit_str,
                 anomaly_text if first_row else '',
                 combo_text if first_row else '',
-                invalid_text if first_row else ''
+                invalid_text if first_row else '',
+                note.get('content', '')
             ])
             first_row = False
 
