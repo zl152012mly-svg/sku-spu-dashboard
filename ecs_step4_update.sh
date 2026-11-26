@@ -364,6 +364,14 @@ Y8=$(count_in "$APP/redline_app/index.html" 'table-layout: fixed')
 echo "  提示：横向滚动时前 5 列（SKU/平台/店铺/运营/运营组）保持固定不重叠；"
 echo "        上次计算的选择/筛选/搜索/结果会保留，直到再次点「📊 计算趋势」才换新。"
 
+say "4.21 新品跟进导出补 SPU特殊备注 列自查（2026-11-26）"
+N1=$(count_in "$APP/na_routes.py" "'无效SKU', 'SPU特殊备注'])")
+N2=$(count_in "$APP/na_routes.py" "'组合SKU', '无效SKU', 'SPU特殊备注'")
+N3=$(count_in "$APP/na_routes.py" "note.get('content', '')")
+[ "$N1" -ge 1 ] && ok "CSV 表头含「SPU特殊备注」列" || bad "CSV 表头缺备注列，检查 na_routes.py 是否拉到最新版"
+[ "$N2" -ge 2 ] && ok "CSV + Excel 两处表头均含「SPU特殊备注」列" || bad "表头备注列不全"
+[ "$N3" -ge 3 ] && ok "CSV/Excel 共 3 处数据行写入备注内容" || bad "数据行未写入备注内容"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
