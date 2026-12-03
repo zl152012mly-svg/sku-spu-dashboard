@@ -49,7 +49,7 @@ done
 systemctl list-units --type=service --all --no-pager 2>/dev/null | grep -iE 'new|arrival|na\.service' | head -5
 
 say "1. 拉取最新代码"
-mkdir -p "$APP/na" "$APP/templates" "$APP/static" "$APP/redline_app"
+mkdir -p "$APP/na" "$APP/templates" "$APP/static/libs" "$APP/redline_app"
 pull() {  # $1=目标相对路径  $2=GitHub 路径
   if curl -fsSL -o "$APP/$1" "$B/$2"; then
     sz=$(stat -c%s "$APP/$1" 2>/dev/null || echo '?')
@@ -72,6 +72,7 @@ pull templates/na_index.html templates/na_index.html
 pull templates/console_index.html templates/console_index.html   # 界面改版：/console 统一工作台
 pull static/app.js           static/app.js
 pull static/style.css        static/style.css                  # 2026-11-09 补漏: 阶段0补修的 .pg-actions 失败出口样式
+pull static/libs/jszip.min.js static/libs/jszip.min.js         # 2026-12-03 方案B: 浏览器本地瘦身 xlsx (剥离产品图)
 pull storage.py              storage.py                       # 2026-11-09 首屏提速: OSS Bucket 按线程复用
 pull redline_routes.py       redline_routes.py                 # 2026-11-09 阶段0: 导出兜底链接强制本地化
 pull redline_store.py        redline_store.py                  # 2026-11-09 首屏提速: 轻量 meta 对象分离
@@ -380,6 +381,18 @@ T3=$(count_in "$APP/templates/na_index.html" 'xhr.timeout = 300000')
 [ "$T2" -ge 1 ] && ok "超时后提示「先刷新状态、勿重复上传」" || bad "超时提示未更新"
 [ "$T3" -eq 0 ] && ok "旧 5 分钟超时已移除" || bad "仍存在旧 5 分钟超时"
 echo "  提示：64MB+ 报表上传+瘦身+传云端可能超 5 分钟；若仍超时，先点「刷新状态」确认是否已传成功。"
+
+say "4.23 上传前浏览器本地瘦身自查（2026-12-03 方案B）"
+[ -f "$APP/static/libs/jszip.min.js" ] && ok "JSZip 库已就位 ($(stat -c%s "$APP/static/libs/jszip.min.js" 2>/dev/null) bytes)" || bad "JSZip 库缺失，浏览器本地瘦身不可用"
+S1=$(count_in "$APP/templates/na_index.html" 'jszip.min.js?v={{ ASSET_VER }}')
+S2=$(count_in "$APP/templates/na_index.html" 'async function slimXlsxInBrowser')
+S3=$(count_in "$APP/templates/na_index.html" "path.indexOf('xl/media/') === 0")
+S4=$(count_in "$APP/templates/na_index.html" '已在浏览器本地瘦身')
+[ "$S1" -ge 1 ] && ok "页面按版本号引用 JSZip（避免缓存旧库）" || bad "页面未引用 JSZip"
+[ "$S2" -ge 1 ] && ok "本地瘦身函数已注入" || bad "本地瘦身函数缺失"
+[ "$S3" -ge 1 ] && ok "瘦身逻辑只删 xl/media/（与服务端一致，不动单元格）" || bad "瘦身逻辑异常"
+[ "$S4" -ge 1 ] && ok "上传成功提示含「本地瘦身」文案" || bad "成功提示未更新"
+echo "  提示：>20MB 的 xlsx 会在浏览器先剥离产品图（64MB→约1.4MB）再上传；失败自动回退原文件，服务端仍会兜底瘦身。"
 
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then

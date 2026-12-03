@@ -520,6 +520,7 @@ tbody td { padding: 10px; border-bottom: 1px solid #eee; vertical-align: middle;
     </div>
 </div>
 
+<script src="/static/libs/jszip.min.js?v={{ ASSET_VER }}"></script>
 <script>
 const sources = {{ sources_json | safe }};
 const reportExists = {{ report_exists | tojson }};
@@ -1030,13 +1031,68 @@ function renderCards() {
     });
 }
 
-function uploadFile(sourceId, file) {
+// ===== 2026-12-03 方案B: 上传前浏览器本地瘦身 =====
+// 逻辑与服务端 auto_slim_xlsx 完全一致: 只删 xl/media/ 内嵌图片, 不解析/不重写单元格。
+// 仅对 >20MB 的 xlsx 生效; JSZip 缺失或任何异常都静默回退原文件, 由服务端继续瘦身兜底。
+async function slimXlsxInBrowser(file) {
+    if (!/\.xlsx$/i.test(file.name) || file.size < 20 * 1048576) {
+        return { file: file, info: null };
+    }
+    if (typeof JSZip === 'undefined') {
+        return { file: file, info: null };
+    }
+    try {
+        const buf = await file.arrayBuffer();
+        const zip = await JSZip.loadAsync(buf);
+        const mediaPaths = [];
+        zip.forEach(function(path, entry) {
+            if (!entry.dir && path.indexOf('xl/media/') === 0) mediaPaths.push(path);
+        });
+        if (!mediaPaths.length) return { file: file, info: null };
+        mediaPaths.forEach(function(p) { zip.remove(p); });
+        const blob = await zip.generateAsync({
+            type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 1 }
+        });
+        const slimFile = new File([blob], file.name, {
+            type: file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            lastModified: file.lastModified
+        });
+        return {
+            file: slimFile,
+            info: {
+                originalMB: (file.size / 1048576).toFixed(1),
+                slimMB: (blob.size / 1048576).toFixed(2),
+                count: mediaPaths.length
+            }
+        };
+    } catch (e) {
+        console.warn('[na] 本地瘦身失败, 改用原文件上传(服务端会再试):', e);
+        return { file: file, info: null };
+    }
+}
+
+async function uploadFile(sourceId, file) {
     if (!file) return;
+    const area = document.getElementById('upload-' + sourceId);
+    const origHTML = area.innerHTML;
+
+    // 本地先瘦身: 64MB 产品图报表 -> 约 1.4MB, 避免公网长时间上传
+    let slimInfo = null;
+    if (/\.xlsx$/i.test(file.name) && file.size >= 20 * 1048576) {
+        area.innerHTML = '<div class="text">正在本地瘦身 ' + escA(file.name) + '（剥离产品图），请稍候...</div>';
+        const slimResult = await slimXlsxInBrowser(file);
+        file = slimResult.file;
+        slimInfo = slimResult.info;
+        if (slimInfo) {
+            area.innerHTML = '<div class="text" style="color:#198754;">&#10003; 本地瘦身完成: '
+                + slimInfo.originalMB + 'MB → ' + slimInfo.slimMB + 'MB（剥离 '
+                + slimInfo.count + ' 张产品图），开始上传...</div>';
+        }
+    }
+
     const formData = new FormData();
     formData.append('file', file);
     formData.append('source_id', sourceId);
-    const area = document.getElementById('upload-' + sourceId);
-    const origHTML = area.innerHTML;
     const sizeMB = (file.size / 1048576).toFixed(1);
 
     // 用 XMLHttpRequest 支持真实上传进度 (fetch 不支持 upload progress)
@@ -1077,6 +1133,11 @@ function uploadFile(sourceId, file) {
             const data = JSON.parse(xhr.responseText);
             if (xhr.status === 200 && data.success) {
                 let msg = '&#10003; 上传成功: ' + data.filename;
+                if (slimInfo) {
+                    msg += '<br><span style="font-size:12px;color:#198754;">&#9889; 已在浏览器本地瘦身: '
+                        + slimInfo.originalMB + 'MB → ' + slimInfo.slimMB + 'MB（剥离 '
+                        + slimInfo.count + ' 张产品图）</span>';
+                }
                 if (data.cloud_warn) {
                     msg += '<br><span style="font-size:12px;color:#856404;">&#9888; ' + data.cloud_warn + '</span>';
                 } else if (data.slim_info && data.slim_info.slimmed) {
