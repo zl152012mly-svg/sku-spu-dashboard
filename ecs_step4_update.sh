@@ -372,6 +372,15 @@ N3=$(count_in "$APP/na_routes.py" "note.get('content', '')")
 [ "$N2" -ge 2 ] && ok "CSV + Excel 两处表头均含「SPU特殊备注」列" || bad "表头备注列不全"
 [ "$N3" -ge 3 ] && ok "CSV/Excel 共 3 处数据行写入备注内容" || bad "数据行未写入备注内容"
 
+say "4.22 上传超时 30 分钟自查（2026-12-03）"
+T1=$(count_in "$APP/templates/na_index.html" 'xhr.timeout = 1800000;')
+T2=$(count_in "$APP/templates/na_index.html" '上传等待超过 30 分钟')
+T3=$(count_in "$APP/templates/na_index.html" 'xhr.timeout = 300000')
+[ "$T1" -ge 1 ] && ok "上传超时已提到 30 分钟（1800000ms）" || bad "上传超时未更新，na_index.html 可能拉到旧版"
+[ "$T2" -ge 1 ] && ok "超时后提示「先刷新状态、勿重复上传」" || bad "超时提示未更新"
+[ "$T3" -eq 0 ] && ok "旧 5 分钟超时已移除" || bad "仍存在旧 5 分钟超时"
+echo "  提示：64MB+ 报表上传+瘦身+传云端可能超 5 分钟；若仍超时，先点「刷新状态」确认是否已传成功。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

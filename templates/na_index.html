@@ -1042,7 +1042,7 @@ function uploadFile(sourceId, file) {
     // 用 XMLHttpRequest 支持真实上传进度 (fetch 不支持 upload progress)
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/na/upload', true);
-    xhr.timeout = 300000;  // 5 分钟, 足够大文件上传 + 瘦身 + 上传 Supabase
+    xhr.timeout = 1800000;  // 30 分钟 (2026-12-03): 64MB+ 报表公网上传+瘦身+传云端可能超 5 分钟
 
     // 进度条 UI
     area.innerHTML =
@@ -1113,8 +1113,13 @@ function uploadFile(sourceId, file) {
     };
 
     xhr.ontimeout = function() {
-        alert('上传超时: 文件过大或网络过慢\n\n文件大小: ' + sizeMB + ' MB\n\n请检查网络或稍后重试');
+        alert('上传等待超过 30 分钟，已停止。\n\n'
+            + '文件大小: ' + sizeMB + ' MB\n\n'
+            + '注意: 文件很可能【已经上传成功并存云端】，只是响应超时没返回。\n'
+            + '请先点本页右上角「刷新状态」确认卡片是否已显示新文件，不要立即重复上传。\n\n'
+            + '若刷新后确实没有: 请在网速好/空闲时段重试，或先用 Excel 删除图片列再传。');
         area.innerHTML = origHTML;
+        refreshSources(true);   // 超时后自动查一次云端状态, 避免误判为失败而重传
     };
 
     xhr.send(formData);
