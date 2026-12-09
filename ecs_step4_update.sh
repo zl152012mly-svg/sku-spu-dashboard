@@ -432,6 +432,35 @@ W5=$(count_in "$APP/na/sku_eval.py" '落节假日提前到节前最后工作日'
 [ "$W5" -ge 1 ] && ok "页面即时重算注释口径已同步" || bad "即时重算注释未更新"
 echo "  提示: DDL落周末/假日提前到节前最后工作日(12/6周日→12/4周五), 调休上班日不提前; 需重跑「处理并生成报告」。"
 
+say "4.27 nginx 上传限制修复（2026-12-09）"
+# 前端超时已改 30 分钟、应用层 250MB；nginx 若还是 200m/180s 会先掐断上传。
+# 幂等：只原地替换 ECS 上现有指令的数值，先备份，不改域名/HTTPS 等其他配置。
+NGX_CONFS=$(grep -rlE 'proxy_pass[[:space:]]+http://127\.0\.0\.1:8092|client_max_body_size' \
+  /etc/nginx 2>/dev/null | grep -v '\.bak' | head -10)
+if [ -z "$NGX_CONFS" ]; then
+  warn "未找到 nginx 反代配置（可能直连 8092，或配置在别处）—— 跳过；如走 nginx 请手工核对"
+else
+  for f in $NGX_CONFS; do
+    cp -a "$f" "$f.bak.20261209" 2>/dev/null || true
+    sed -i -E 's/client_max_body_size[[:space:]]+[0-9]+[mMkKgG]?/client_max_body_size 500m/g' "$f"
+    sed -i -E 's/proxy_read_timeout[[:space:]]+[0-9]+[sSmMhH]?/proxy_read_timeout 1800s/g' "$f"
+    ok "已更新 $f（备份 $f.bak.20261209）"
+  done
+  if command -v nginx >/dev/null 2>&1 && nginx -t 2>/dev/null; then
+    ok "nginx 配置语法校验通过"
+    systemctl reload nginx 2>/dev/null && ok "nginx 已 reload（新上传限制生效）" \
+      || warn "reload 失败，请手工执行 systemctl reload nginx"
+  else
+    bad "nginx -t 校验失败 —— 请用备份回滚并检查配置"
+  fi
+  N1=$(grep -rE 'client_max_body_size[[:space:]]+500m' /etc/nginx 2>/dev/null | grep -v '\.bak' | wc -l)
+  N2=$(grep -rE 'proxy_read_timeout[[:space:]]+1800s' /etc/nginx 2>/dev/null | grep -v '\.bak' | wc -l)
+  [ "$N1" -ge 1 ] && ok "ECS 上 client_max_body_size=500m 已生效（$N1 处）" || bad "ECS 上传大小限制未更新"
+  [ "$N2" -ge 1 ] && ok "ECS 上 proxy_read_timeout=1800s 已生效（$N2 处）" || bad "ECS 上传超时未更新"
+fi
+echo "  提示: gunicorn 保持 workers=1（保护异常确认行级 version 一致性），上传限制由 nginx 放宽。"
+echo "  提示: 页面慢的问题后续用接口分页/前端分片处理，本次不动并发模型。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
