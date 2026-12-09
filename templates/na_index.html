@@ -1071,6 +1071,31 @@ async function slimXlsxInBrowser(file) {
     }
 }
 
+// P0 (2026-12-09) 异步同步状态轮询：最多 60 次 * 3s = 3 分钟，完成/失败即停。
+function pollPushStatus(sourceId, tries) {
+    tries = tries || 0;
+    const el = document.getElementById('push-state-' + sourceId);
+    if (!el || tries > 60) return;
+    fetch('/na/api/push-status?source_id=' + encodeURIComponent(sourceId), { credentials: 'same-origin' })
+      .then(function(r) { return r.json(); })
+      .then(function(j) {
+        const st = (j && j.status) || null;
+        if (!st || st.state === 'pending' || st.state === 'running') {
+          el.textContent = '⏳ 后台同步中…（已等待 ' + (tries * 3) + ' 秒，可继续使用其他模块）';
+          setTimeout(function() { pollPushStatus(sourceId, tries + 1); }, 3000);
+        } else if (st.state === 'done') {
+          const pr = (st.summary && st.summary.rows) ? ('，解析 ' + st.summary.rows + ' 行') : '';
+          el.style.color = '#198754';
+          el.textContent = '↔ 已同步到 SKU&SPU 清洗看板' + pr + '；到清洗看板点「按当前数据源重算」后生效';
+          refreshSources();
+        } else if (st.state === 'failed') {
+          el.style.color = '#b02a37';
+          el.textContent = '⚠ 后台同步失败：' + (st.error || '未知原因') + '（本侧上传已成功，可到清洗看板手动上传）';
+        }
+      })
+      .catch(function() { setTimeout(function() { pollPushStatus(sourceId, tries + 1); }, 3000); });
+}
+
 async function uploadFile(sourceId, file) {
     if (!file) return;
     const area = document.getElementById('upload-' + sourceId);
@@ -1144,7 +1169,16 @@ async function uploadFile(sourceId, file) {
                     msg += '<br><span style="font-size:12px;color:#6c757d;">已自动瘦身: ' + data.slim_info.original_mb + 'MB → ' + data.slim_info.slim_mb + 'MB (剥离 ' + data.slim_info.media_count + ' 张图片)</span>';
                 }
                 // 2026-10-29 入口统一: 共享类数据源上传成功后自动反向同步到 SKU&SPU 清洗看板
-                if (data.push && data.push.ok) {
+                // 2026-12-09 P0: 同步改异步（落盘队列+后台线程）。兼容旧同步格式(push.ok)与新异步格式(push.state)。
+                let needPoll = false;
+                if (data.push && data.push.state && (data.push.state === 'pending' || data.push.state === 'running' || data.push.state === 'queue_error')) {
+                    if (data.push.state === 'queue_error') {
+                        msg += '<br><span style="font-size:12px;color:#b02a37;">&#9888; 后台同步队列写入失败：' + escA(data.push.error || '') + '（本侧上传已成功，可到清洗看板手动上传）</span>';
+                    } else {
+                        msg += '<br><span id="push-state-' + sourceId + '" style="font-size:12px;color:#856404;">&#8987; 已接收，正在后台同步到 SKU&SPU 清洗看板（不阻塞上传）…</span>';
+                        needPoll = true;
+                    }
+                } else if (data.push && data.push.ok) {
                     const pr = (data.push.summary && data.push.summary.rows) ? ('，解析 ' + data.push.summary.rows + ' 行') : '';
                     msg += '<br><span style="font-size:12px;color:#198754;">&#8644; 已自动同步到 SKU&SPU 清洗看板' + pr +
                            '；到清洗看板点「按当前数据源重算」后生效</span>';
@@ -1154,6 +1188,7 @@ async function uploadFile(sourceId, file) {
                 }
                 area.innerHTML = '<div class="text" style="color:#28a745;">' + msg + '</div>';
                 setTimeout(function() { refreshSources(); }, 1500);
+                if (needPoll) pollPushStatus(sourceId, 0);
             } else {
                 alert('上传失败: ' + (data.error || 'HTTP ' + xhr.status));
                 area.innerHTML = origHTML;

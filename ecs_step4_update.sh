@@ -78,7 +78,7 @@ pull redline_routes.py       redline_routes.py                 # 2026-11-09 阶�
 pull redline_store.py        redline_store.py                  # 2026-11-09 首屏提速: 轻量 meta 对象分离
 pull redline_app/index.html  redline_app/index.html            # 2026-11-09 阶段0: 统一 title + 清旧 SaaS 文案
 
-for f in cloud_store process_script new_color_module sku_eval report_script color_dict_seed color_audit new_color_check; do
+for f in cloud_store process_script new_color_module sku_eval report_script color_dict_seed color_audit new_color_check push_queue; do
   pull "na/$f.py" "na/$f.py"
 done
 
@@ -482,8 +482,42 @@ else
   echo "$NGX_TEST_OUT" | sed 's/^/    | /'
   bad "nginx -t 仍失败 —— 看上方原始错误；若仍是 duplicate default server，检查 sites-enabled 下是否有多余 server 块"
 fi
-echo "  提示: 8092 既为直连，上传慢/超时的服务端限制是 gunicorn timeout=180s（非 nginx）；前端已 30min + 本地瘦身。"
-echo "  提示: 页面慢的问题后续用接口分页/前端分片处理，本次不动并发模型。"
+echo "  提示: 8092 既为直连，nginx 与中台上传无关；前端已 30min + 本地瘦身，服务端 timeout 见 4.28。"
+
+say "4.28 上传异步化 + gunicorn timeout 自查（2026-12-09 P0）"
+# gunicorn.conf.py 不在常规 pull 列表里，这里幂等原地替换 timeout 180→900（先备份）
+GCONF="$APP/gunicorn.conf.py"
+if [ -f "$GCONF" ]; then
+  if grep -qE '^timeout[[:space:]]*=[[:space:]]*180' "$GCONF"; then
+    cp -p "$GCONF" "$GCONF.bak.20261209" 2>/dev/null || true
+    sed -i -E 's/^timeout[[:space:]]*=[[:space:]]*180/timeout = 900/' "$GCONF"
+    ok "gunicorn timeout 180→900（备份 $GCONF.bak.20261209）"
+  elif grep -qE '^timeout[[:space:]]*=[[:space:]]*900' "$GCONF"; then
+    ok "gunicorn timeout 已是 900（幂等跳过）"
+  else
+    warn "gunicorn timeout 非 180/900，请手工核对：$GCONF"
+  fi
+  grep -E '^timeout[[:space:]]*=' "$GCONF" | head -1
+else
+  warn "未找到 $GCONF，跳过 timeout 调整"
+fi
+# 代码特征自查
+A1=$(count_in "$APP/na_routes.py" 'from na import push_queue as _pushq')
+A2=$(count_in "$APP/na_routes.py" '_pushq.submit(source_id')
+A3=$(count_in "$APP/na_routes.py" "@bp.route('/api/push-status')")
+A4=$(count_in "$APP/templates/na_index.html" 'function pollPushStatus(')
+A5=$(count_in "$APP/na/push_queue.py" 'def resume_pending():')
+[ "$A1" -ge 1 ] && ok "异步队列模块已接线" || bad "异步队列模块未接线"
+[ "$A2" -ge 1 ] && ok "upload 改用异步 submit（不再同步阻塞）" || bad "upload 仍是同步 push"
+[ "$A3" -ge 1 ] && ok "push-status 状态查询接口存在" || bad "push-status 接口缺失"
+[ "$A4" -ge 1 ] && ok "前端轮询函数已注入" || bad "前端轮询函数缺失"
+[ "$A5" -ge 1 ] && ok "启动补做函数存在（防重启丢任务）" || bad "启动补做函数缺失"
+# gunicorn timeout 改动需 restart 才生效（reload 不重载主进程配置）。此处补一次重启。
+if grep -qE '^timeout[[:space:]]*=[[:space:]]*900' "$GCONF" 2>/dev/null; then
+  sudo systemctl restart sku-spu.service >/dev/null 2>&1 && ok "已重启服务使 timeout=900 生效" || warn "重启失败，请手工 systemctl restart sku-spu.service"
+  sleep 4
+fi
+echo "  提示: 上传后请求秒级返回，后台线程做解析+同步；页面显示「后台同步中→已完成」。"
 
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then

@@ -2223,9 +2223,27 @@ const fmtMoney = n => n === null || n === undefined || isNaN(n) ? '—' : Number
 const fmtPct = n => n === null || n === undefined || isNaN(n) ? '—' : (Number(n) > 0 ? '+' : '') + Number(n).toFixed(2) + '%';
 
 /* ================= Excel 解析 ================= */
+/* CSV 编码自动识别（2026-12-09）：ERP 导出的中文 CSV 可能是 GBK，file.text() 固定按 UTF-8
+   解码 → 中文变乱码且**不报错**，列名别名一个都认不出（表现为「必填列缺失」红字）。
+   策略：UTF-8 BOM / UTF-16 BOM 优先；纯 UTF-8 用 fatal 试探；失败回退 GBK。 */
+function decodeCsvBuffer(buf) {
+  const u8 = new Uint8Array(buf);
+  if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) return new TextDecoder('utf-16le').decode(buf);
+  if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) return new TextDecoder('utf-16be').decode(buf);
+  try {
+    const s = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return s.replace(/^\uFEFF/, '');
+  } catch (e) {
+    try { return new TextDecoder('gbk').decode(buf); }
+    catch (e2) { return new TextDecoder('utf-8').decode(buf); }
+  }
+}
 async function readExcel(file) {
   let data;
-  if (/\.csv$/i.test(file.name)) { data = await file.text(); return XLSX.read(data, { type: 'string' }); }
+  if (/\.csv$/i.test(file.name)) {
+    const buf = await file.arrayBuffer();
+    return XLSX.read(decodeCsvBuffer(buf), { type: 'string' });
+  }
   data = await file.arrayBuffer();
   return XLSX.read(data, { type: 'array' });
 }

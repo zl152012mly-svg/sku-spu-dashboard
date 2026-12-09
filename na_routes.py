@@ -39,6 +39,15 @@ from na_core import (cloud_store, sku_eval, process_script, report_script,
                      SCRIPTS_AVAILABLE, SCRIPT_IMPORT_ERROR,
                      process_data, generate_report_html)
 
+# P0 (2026-12-09) 共享源异步同步队列：把 push_to_main 重活移出上传请求线程。
+from na import push_queue as _pushq
+try:
+    _resumed = _pushq.resume_pending()   # 服务重启后补做未完成的同步任务
+    if _resumed:
+        print('[na] 已恢复 %d 个未完成的共享源同步任务' % len(_pushq.all_status()))
+except Exception as _e:
+    print('[na] 同步队列恢复失败(不影响启动): %s' % _e)
+
 BASE_DIR = NA_DATA_DIR          # 数据源根目录（进程脚本据此 glob）
 OUTPUT_DIR = NA_OUTPUT_DIR      # report_data.json / *.json 产出目录
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1943,6 +1952,17 @@ def api_shared_sources_sync():
         return jsonify({'success': False, 'error': f'{type(e).__name__}: {e}'}), 500
 
 
+@bp.route('/api/push-status')
+@auth.role_required('sub')
+def api_push_status():
+    """共享源异步同步状态查询（前端上传后轮询，显示「后台同步中/已完成/失败」）。"""
+    source_id = request.args.get('source_id', '')
+    if source_id:
+        st = _pushq.latest(source_id)
+        return jsonify({'ok': True, 'source_id': source_id, 'status': st})
+    return jsonify({'ok': True, 'statuses': _pushq.all_status()})
+
+
 @bp.route('/upload', methods=['POST'])
 @auth.role_required('admin')
 def upload():
@@ -1969,17 +1989,16 @@ def upload():
         filename, slim_info, cloud_ok = save_uploaded_file(file, source['pattern'])
         if is_shared:
             _cleanup_local_pattern(source['pattern'], filename)
-        # 反向同步: 系统设置 → 清洗看板（校验失败/推送失败不影响本侧上传成功）
+        # P0 (2026-12-09) 反向同步改异步: 落盘队列 + 后台线程，不阻塞上传请求。
+        # 文件本身已存本地+云端，同步失败也不丢新品侧数据；前端轮询 /na/api/push-status 看结果。
         push = None
         if is_shared:
             try:
-                import bridge_main
-                push = bridge_main.push_to_main(source_id, str(Path(BASE_DIR) / filename),
-                                                original_name)
+                push = _pushq.submit(source_id, str(Path(BASE_DIR) / filename), original_name)
             except Exception as e:
-                push = {'ok': False, 'error': '%s: %s' % (type(e).__name__, e)}
-            print('[upload] 共享源 %s 推送清洗看板: ok=%s %s' %
-                  (source_id, push.get('ok'), push.get('error') or push.get('summary') or ''))
+                push = {'state': 'queue_error', 'error': '%s: %s' % (type(e).__name__, e)}
+            print('[upload] 共享源 %s 已入异步同步队列: state=%s' %
+                  (source_id, push.get('state')))
         return jsonify({
             'success': True,
             'filename': filename,
