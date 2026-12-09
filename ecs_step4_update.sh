@@ -519,6 +519,22 @@ if grep -qE '^timeout[[:space:]]*=[[:space:]]*900' "$GCONF" 2>/dev/null; then
 fi
 echo "  提示: 上传后请求秒级返回，后台线程做解析+同步；页面显示「后台同步中→已完成」。"
 
+say "4.29 红线价 CSV 编码自动识别自查（GBK/UTF-8/BOM/UTF16，2026-12-09）"
+RL="$APP/redline_app/index.html"
+if [ -f "$RL" ]; then
+  R1=$(count_in "$RL" 'function decodeCsvBuffer(buf)')
+  R2=$(count_in "$RL" "new TextDecoder('gbk').decode(buf)")
+  R3=$(count_in "$RL" "new TextDecoder('utf-8', { fatal: true }).decode(buf)")
+  R4=$(count_in "$RL" "XLSX.read(decodeCsvBuffer(buf), { type: 'string' })")
+  [ "$R1" -ge 1 ] && ok "decodeCsvBuffer 函数已注入" || bad "decodeCsvBuffer 函数缺失"
+  [ "$R2" -ge 1 ] && ok "GBK 回退分支存在" || bad "GBK 回退分支缺失"
+  [ "$R3" -ge 1 ] && ok "UTF-8 fatal 试探存在" || bad "UTF-8 fatal 试探缺失"
+  [ "$R4" -ge 1 ] && ok "readExcel CSV 分支已改走编码识别" || bad "readExcel CSV 分支仍是旧逻辑"
+  echo "  提示: 若红线价②仍显示「必填列缺失」，请重新上传一次该 CSV（旧乱码快照仍在云端）。"
+else
+  bad "未找到 $RL"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
