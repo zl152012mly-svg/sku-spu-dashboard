@@ -394,6 +394,44 @@ S4=$(count_in "$APP/templates/na_index.html" '已在浏览器本地瘦身')
 [ "$S4" -ge 1 ] && ok "上传成功提示含「本地瘦身」文案" || bad "成功提示未更新"
 echo "  提示：>20MB 的 xlsx 会在浏览器先剥离产品图（64MB→约1.4MB）再上传；失败自动回退原文件，服务端仍会兜底瘦身。"
 
+say "4.24 FedEx 尺寸向上取整口径自查（2026-12-03）"
+F1=$(count_in "$APP/na/process_script.py" 'import math')
+F2=$(count_in "$APP/na/process_script.py" 'length, width, height = math.ceil(length), math.ceil(width), math.ceil(height)')
+F3=$(count_in "$APP/na/process_script.py" 'weight_lb = round(weight_lb, 2)')
+F4=$(count_in "$APP/na/process_script.py" 'CTTM1896')
+[ "$F1" -ge 1 ] && ok "math 已导入" || bad "math 未导入，取整会 NameError"
+[ "$F2" -ge 2 ] && ok "判定+详情两处均按长宽高向上取整" || bad "取整逻辑缺失或不全"
+[ "$F3" -ge 1 ] && ok "重量仍按原始磅值（不取整）" || bad "重量口径被改动"
+[ "$F4" -ge 1 ] && ok "取整口径注释含 CTTM1896 案例" || bad "注释未更新"
+echo "  提示：口径变化不影响旧快照；需到「处理并生成报告」重跑一次才刷新页面数据。"
+
+say "4.25 上架DDL 动态口径 + 仅管理员可编辑自查（2026-12-09）"
+D1=$(count_in "$APP/na/process_script.py" 'carryover_eta=old_eta_map.get(spu)')
+D1b=$(count_in "$APP/na/process_script.py" 'carryover_eta=None,')
+D2=$(count_in "$APP/na/process_script.py" "old_eta_map[spu] = str(_eta)[:10]")
+D3=$(count_in "$APP/na_routes.py" "'admin_only': True,       # 2026-12-09")
+D4=$(count_in "$APP/na_routes.py" "payload.pop('launch_ddl', None)")
+D5=$(count_in "$APP/templates/na_index.html" 'const ddlCell = !isAdmin')
+[ "$D1" -ge 1 ] && [ "$D1b" -ge 1 ] && ok "动态 DDL 函数含 ETA 历史参数(定义+调用)" || bad "动态 DDL 参数缺失"
+[ "$D2" -ge 1 ] && ok "上次 ETA 从 report_data 回读" || bad "ETA 回读缺失"
+[ "$D3" -ge 1 ] && ok "上架DDL 元数据标记仅管理员可编辑" || bad "权限元数据未更新"
+[ "$D4" -ge 1 ] && ok "后端非管理员过滤 launch_ddl(防绕过)" || bad "后端权限过滤缺失"
+[ "$D5" -ge 1 ] && ok "前端非管理员只读展示(无 ✎)" || bad "前端只读渲染缺失"
+echo "  提示: 口径变更为已到仓沿用原DDL/在途ETA变化重算; 需重跑「处理并生成报告」才刷新快照。"
+
+say "4.26 上架DDL 节假日提前到节前最后工作日自查（2026-12-09）"
+W1=$(count_in "$APP/na/process_script.py" 'def _prev_workday(d):')
+W2=$(count_in "$APP/na/process_script.py" "for _k, _bucket in (('holidays', holidays), ('workday_overrides', overrides)):")
+W3=$(count_in "$APP/na/process_script.py" 'return _prev_workday(raw) if raw is not None else None')
+W4=$(count_in "$APP/na/report_script.py" '12/6周日→12/4周五')
+W5=$(count_in "$APP/na/sku_eval.py" '落节假日提前到节前最后工作日')
+[ "$W1" -ge 1 ] && ok "节前工作日回溯函数已注入" || bad "回溯函数缺失"
+[ "$W2" -ge 1 ] && ok "复用系统设置假日/调休日历(与提醒同口径)" || bad "工作日历配置未接入"
+[ "$W3" -ge 1 ] && ok "系统计算DDL统一过工作日校正" || bad "校正未接入对外函数"
+[ "$W4" -ge 1 ] && ok "静态报告口径说明已更新" || bad "静态报告说明未更新"
+[ "$W5" -ge 1 ] && ok "页面即时重算注释口径已同步" || bad "即时重算注释未更新"
+echo "  提示: DDL落周末/假日提前到节前最后工作日(12/6周日→12/4周五), 调休上班日不提前; 需重跑「处理并生成报告」。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

@@ -398,7 +398,7 @@ def recompute_product(p, invalid, note=None):
       - 评估集 eval_skus = 正常SKU + 组合SKU的成员(去重), 无效SKU 完全排除;
       - np_['combo_skus'] 每行带 members(二级折叠展示成员货品数据)。
 
-    注意: 上架DDL 不重算 —— DDL 由后台 process 沿用历史, 此处重算只影响判定/库存/包裹。
+    注意: 上架DDL 不重算 —— DDL 由后台 process 按动态口径计算(已到仓沿用/在途ETA变化则重算, 落节假日提前到节前最后工作日), 此处重算只影响判定/库存/包裹。
     """
     note = note or {}
     spu = p.get('spu') or ''

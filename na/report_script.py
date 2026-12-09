@@ -185,7 +185,7 @@ tbody td {{ padding: 10px; border-bottom: 1px solid #eee; vertical-align: middle
 <br><strong>多包裹:</strong> 按颜色分组检测A/B/C后缀, SPU级取最大包裹数。
 <strong>FedEx类型:</strong> 逐SKU判定(2026规则), 有LTL不可上架。
 <strong>库存:</strong> SPU级评估, 有在库→已到仓, 无在库有在途→在途(取最早预计到仓时间), 无→无记录。
-<strong>上架DDL:</strong> 已到仓=今日+2天(当天为第1天), 在途=预计到仓时间-7天。
+<strong>上架DDL:</strong> 已到仓=沿用原DDL不变更(新增SPU=今日+3天), 在途=预计到仓时间-7天; 重新处理时若预计到仓时间提前/延长则随之调整, 未变则沿用; 落周末/节假日则提前到节前最后一个工作日(12/6周日→12/4周五, 调休上班日除外); 手工调整值(仅管理员)始终优先。
 <strong>别名:</strong> 新SPU-1/2/3为同一SPU的别名, 用于交叉匹配。
 <strong>SKU异常记录:</strong> 同SPU同颜色下若部分SKU缺重量/尺寸, 该SKU移入异常记录, 不参与SPU包裹类型划分。
 </div>

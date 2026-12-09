@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import os
 import re
+import math
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
@@ -89,6 +90,11 @@ def open_text_file(path):
 #   ③CTTM1903 源值 176.37 与页面旧值 11.02 恰为 ÷16 关系。
 #   旧实现 `weight_oz / 16` 让全部重量缩小 16 倍 → 757 个 SKU 判定偏差，
 #   其中 71 个应判 LTL（不可上架）被漏判。此处改为按磅直取，勿再除 16。
+#
+# ⚠ 尺寸取整口径（2026-12-03 补充）：长/宽/高必须先【向上取整到整数英寸】再参与
+#   围长、长+围长、体积的计算与展示；重量仍用原始磅值（不取整）。
+#   例：CTTM1896 原始 39.75×39.75×22.75，不取整 lpg=164.75（<165 漏判 LTL）；
+#   取整后 40×40×23，lpg=40+2*(40+23)=166>165 → LTL。
 
 def determine_fedex_package_type(weight_lb, length, width, height):
     """FedEx 2026: Standard / AHS-Dimension / Oversize / LTL
@@ -96,6 +102,8 @@ def determine_fedex_package_type(weight_lb, length, width, height):
     if not all(v is not None and v > 0 for v in [weight_lb, length, width, height]):
         return "Unknown"
 
+    # 2026-12-03: 每项尺寸先向上取整到整数英寸, 再用取整后的值计算
+    length, width, height = math.ceil(length), math.ceil(width), math.ceil(height)
     dims = sorted([length, width, height], reverse=True)
     longest = dims[0]
     second_longest = dims[1]
@@ -124,6 +132,8 @@ def get_package_type_details(weight_lb, length, width, height):
             "volume_cu_in": None,
         }
     weight_lb = round(weight_lb, 2)
+    # 2026-12-03: 展示值与判定口径一致 —— 长/宽/高先向上取整再计算
+    length, width, height = math.ceil(length), math.ceil(width), math.ceil(height)
     dims = sorted([length, width, height], reverse=True)
     longest, second_longest, shortest = dims[0], dims[1], dims[2]
     girth = 2 * (second_longest + shortest)
@@ -806,27 +816,129 @@ def evaluate_spu_inventory(sku_list, inventory, in_transit):
         return ('no_record', None, {})
 
 
-def calculate_launch_ddl(inv_status, earliest_eta=None, carryover_ddl=None, is_new=False):
-    """上架DDL计算
-    carryover_ddl: 上次处理记录的上架DDL (需求4: 重新处理时沿用, 不再重算)
-    is_new: 是否为本次新增的SPU (无上次记录); 新增且已到仓 → 当日+3
-    in_stock: 当天+2天 (已有记录且无carryover时的兜底); 新增已到仓 → +3
-    in_transit: 最早预计到仓时间 - 7天
-    no_record: None
+# ---------------------------------------------------------------------------
+# 上架DDL 工作日历 (2026-12-09)
+# 复用系统设置「DDL 到期提醒设置」维护的 holidays / workday_overrides，
+# 与 ddl_notify.py 的 is_workday() 完全同口径：调休上班日 > 额外放假日 > 周一~周五。
+# 配置缺失或损坏时按周一~周五兜底，保证周末一定能提前。
+# ---------------------------------------------------------------------------
+_DDL_CALENDAR_CACHE = {}
+
+
+def _load_ddl_calendar():
+    """返回 (holidays:set[date], workday_overrides:set[date])；按 mtime 缓存。"""
+    _env = str(os.environ.get('DDL_NOTIFY_CONFIG') or '').strip()
+    p = Path(_env) if _env else (BASE_DIR.parent / 'na_data' / 'ddl_notify_config.json')
+    key = (str(p), p.stat().st_mtime if p.exists() else 0)
+    if key in _DDL_CALENDAR_CACHE:
+        return _DDL_CALENDAR_CACHE[key]
+    holidays, overrides = set(), set()
+    try:
+        if p.exists():
+            cfg = json.loads(p.read_text(encoding='utf-8'))
+            for _k, _bucket in (('holidays', holidays), ('workday_overrides', overrides)):
+                raw = cfg.get(_k) or []
+                if isinstance(raw, str):
+                    raw = re.split(r'[\s,，;；]+', raw)
+                for _x in (raw or []):
+                    try:
+                        _bucket.add(date.fromisoformat(str(_x).strip()[:10]))
+                    except ValueError:
+                        pass
+    except Exception as e:
+        print('[warn] 读取DDL工作日历失败, 按周一~周五兜底: %s' % e)
+    _DDL_CALENDAR_CACHE.clear()
+    _DDL_CALENDAR_CACHE[key] = (holidays, overrides)
+    return holidays, overrides
+
+
+def _ddl_is_workday(d, holidays, overrides):
+    if d in overrides:
+        return True
+    if d in holidays:
+        return False
+    return d.weekday() < 5
+
+
+def _prev_workday(d):
+    """DDL 落非工作日 → 提前到节前最后一个工作日 (12/6周日 → 12/4周五)。"""
+    if not isinstance(d, date) or isinstance(d, datetime):
+        return d
+    _hol, _ovr = _load_ddl_calendar()
+    cur = d
+    for _ in range(31):
+        if _ddl_is_workday(cur, _hol, _ovr):
+            return cur
+        cur -= timedelta(days=1)
+    return d
+
+
+def calculate_launch_ddl(inv_status, earliest_eta=None, carryover_ddl=None,
+                         carryover_eta=None, is_new=False):
+    """上架DDL计算 (2026-12-09 动态口径 + 节假日提前)
+
+    - 动态口径见 _calculate_launch_ddl_raw()
+    - 最终 DDL 若落在非工作日(周末/配置的假日) → 提前到节前最后一个工作日
+      (例: 12/6周日 → 12/4周五)。调休上班日视为工作日，不提前。
+    - 手工调整值(stock_note)不经过这里，始终优先、不被系统校正覆盖。
+    """
+    raw = _calculate_launch_ddl_raw(inv_status, earliest_eta, carryover_ddl,
+                                    carryover_eta, is_new)
+    return _prev_workday(raw) if raw is not None else None
+
+
+def _calculate_launch_ddl_raw(inv_status, earliest_eta=None, carryover_ddl=None,
+                               carryover_eta=None, is_new=False):
+    """上架DDL计算内部实现 (未做工作日校正)
+
+    carryover_ddl: 上次 report_data 里的系统计算DDL (不含人工调整值)
+    carryover_eta: 上次 report_data 里的预计到仓时间 (用于判断 ETA 是否变化)
+    is_new: 本次新增SPU (无上次记录)
+
+    - 已到仓(in_stock):      DDL 不变更 —— 沿用上次DDL (含「在途→已到仓」那次);
+                             无上次记录时: 新增→当日+3, 旧→当日+2
+    - 在途(in_transit):      本次 ETA 与上次不同(提前或延长) → DDL = 本次ETA - 7天;
+                             ETA 未变 → 沿用上次DDL; 无上次记录 → 本次ETA - 7天
+    - 无记录:                None
+
+    人工调整值不在这里 —— 存放于 stock_note, 前端优先展示且重处理不覆盖(手工值始终优先)。
     """
     today = date.today()
-    # 沿用上次记录的上架DDL (优先级最高)
+    old_ddl = None
     if carryover_ddl:
         try:
-            return datetime.strptime(carryover_ddl, '%Y-%m-%d').date()
+            old_ddl = datetime.strptime(carryover_ddl, '%Y-%m-%d').date()
         except (ValueError, TypeError):
             pass
+
+    eta = earliest_eta
+    if isinstance(eta, datetime):
+        eta = eta.date()
+    eta_str = eta.strftime('%Y-%m-%d') if isinstance(eta, date) else str(eta or '').strip()
+    old_eta_str = str(carryover_eta or '').strip()[:10]
+
     if inv_status == 'in_stock':
+        # 已到仓: DDL 不变更 (沿用上次; 含从在途转已到仓的那次)
+        if old_ddl:
+            return old_ddl
         return today + timedelta(days=3 if is_new else 2)
-    elif inv_status == 'in_transit' and earliest_eta:
-        return earliest_eta - timedelta(days=7)
-    else:
-        return None
+
+    if inv_status == 'in_transit' and eta:
+        # 在途: ETA 提前或延长 → 随之调整; 未变 → 沿用
+        if old_ddl and old_eta_str and old_eta_str != eta_str:
+            return eta - timedelta(days=7)
+        if old_ddl:
+            return old_ddl
+        return eta - timedelta(days=7)
+
+    return None
+
+
+def calculate_launch_ddl_raw(inv_status, earliest_eta=None, carryover_ddl=None,
+                             carryover_eta=None, is_new=False):
+    """保留旧函数名兼容外部调用：返回未做工作日校正的原始 DDL。"""
+    return _calculate_launch_ddl_raw(inv_status, earliest_eta, carryover_ddl,
+                                     carryover_eta, is_new)
 
 
 def find_matching_skus(spu_names, sku_dims, inventory, in_transit, candidate_skus=None):
@@ -856,9 +968,10 @@ def find_matching_skus(spu_names, sku_dims, inventory, in_transit, candidate_sku
 # ============================================================
 
 def load_old_report_maps(output_dir=None):
-    """读取"上一次"的 report_data.json, 返回 (old_ddl_map, old_org_map)。
+    """读取"上一次"的 report_data.json, 返回 (old_ddl_map, old_org_map, old_eta_map)。
 
-    old_ddl_map: spu -> 上次的上架DDL              (重新处理时沿用, 不重算)
+    old_ddl_map: spu -> 上次的上架DDL              (已到仓/ETA未变时沿用)
+    old_eta_map: spu -> 上次的预计到仓时间          (2026-12-09: 判断 ETA 是否变化)
     old_org_map: spu -> {'category': 上次展示的运营组, 'operator': 上次展示的运营}
                  上次展示值 = note_fields 里的人工调整值优先, 否则款式表来源值。
 
@@ -869,9 +982,10 @@ def load_old_report_maps(output_dir=None):
         output_dir = OUTPUT_DIR
     old_ddl_map = {}
     old_org_map = {}
+    old_eta_map = {}
     old_report = Path(output_dir) / "report_data.json"
     if not old_report.exists():
-        return old_ddl_map, old_org_map
+        return old_ddl_map, old_org_map, old_eta_map
     try:
         with open(old_report, 'r', encoding='utf-8') as f:
             old_data = json.load(f)
@@ -882,6 +996,9 @@ def load_old_report_maps(output_dir=None):
             ddl = p.get('launch_ddl')
             if ddl:
                 old_ddl_map[spu] = ddl
+            _eta = p.get('earliest_eta')
+            if _eta:
+                old_eta_map[spu] = str(_eta)[:10]
             _nf = p.get('note_fields')
             _nf = _nf if isinstance(_nf, dict) else {}
             old_org_map[spu] = {
@@ -890,7 +1007,7 @@ def load_old_report_maps(output_dir=None):
             }
     except Exception as e:
         print(f"  读取上次 report_data.json 失败(忽略): {e}")
-    return old_ddl_map, old_org_map
+    return old_ddl_map, old_org_map, old_eta_map
 
 
 def resolve_org_fields(src_group, src_operator, prev=None):
@@ -945,7 +1062,7 @@ def process_all():
     print("=" * 60)
 
     # 读取上次 report_data.json: 上架DDL(沿用) + 运营/运营组(本次款式表给不出值时沿用)
-    old_ddl_map, old_org_map = load_old_report_maps()
+    old_ddl_map, old_org_map, old_eta_map = load_old_report_maps()
     if old_ddl_map or old_org_map:
         print(f"  已读取上次 {len(old_ddl_map)} 个SPU的上架DDL / {len(old_org_map)} 个SPU的运营记录 (将沿用)")
 
@@ -1318,6 +1435,7 @@ def process_all():
         ddl = calculate_launch_ddl(
             spu_inv_status, earliest_eta,
             carryover_ddl=old_ddl_map.get(spu),
+            carryover_eta=old_eta_map.get(spu),
             is_new=(spu not in old_ddl_map)
         )
 

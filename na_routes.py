@@ -978,7 +978,7 @@ EDITABLE_FIELDS = {
         'label': '上架DDL',
         'type': 'date',           # 手工调整后以调整值为准, 重处理不覆盖; 清空=恢复系统计算值
         'default': '',
-        'admin_only': False,
+        'admin_only': True,       # 2026-12-09: 仅管理员可编辑上架DDL
     },
     'content': {
         'label': 'SPU特殊备注',
@@ -1658,12 +1658,13 @@ def api_stock_note_post():
     by = data.get('updated_by', '')
     admin_session = is_admin()
 
-    # 权限过滤: 非管理员不能改 abnormal_status 字段 (静默忽略, 不报错)
+    # 权限过滤: 非管理员不能改 abnormal_status / launch_ddl 字段 (静默忽略, 不报错)
     if not admin_session:
         for spu, payload in notes.items():
-            if isinstance(payload, dict) and 'abnormal_status' in payload:
-                # 移除该字段, 但保留其他字段
+            if isinstance(payload, dict):
                 payload.pop('abnormal_status', None)
+                # 2026-12-09: 上架DDL 仅管理员可编辑 (防止绕过前端只读直接调 API)
+                payload.pop('launch_ddl', None)
 
     saved = None
     try:

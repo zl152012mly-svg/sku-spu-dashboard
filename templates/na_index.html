@@ -1414,7 +1414,7 @@ function renderReport() {
     html += '<br><strong>多包裹:</strong> 按颜色分组检测A/B/C后缀。SPU级取最大: LTL>Oversize>AHS>Standard。';
     html += '<br><strong>FedEx类型:</strong> 逐SKU判定(2026规则), 有LTL不可上架。';
     html += '<br><strong>库存:</strong> SPU级评估: 有在库→已到仓, 无在库有在途→在途(取最早预计到仓时间), 无→无记录。';
-    html += '<br><strong>上架DDL:</strong> 已到仓(新增SPU)=今日+3天, 在途=预计到仓时间-7天; 重新处理时沿用上次记录的上架DDL(不随处理日期漂移, 仅新增SPU才计算)。可在列表中点击 ✎ 手工调整, 调整后以调整值为准(重处理不覆盖); 清空并保存=恢复系统计算值。';
+    html += '<br><strong>上架DDL:</strong> 已到仓=沿用原DDL不变更(新增SPU=今日+3天), 在途=预计到仓时间-7天; 重新处理时若预计到仓时间提前/延长则DDL随之调整, 未变则沿用。仅管理员可在列表点击 ✎ 手工调整, 手工值始终优先(重处理不覆盖); 清空并保存=恢复系统计算值。';
     html += '<br><strong>SKU异常:</strong> 同SPU同颜色下若部分SKU缺重量/尺寸, 该SKU移入异常记录, 不参与包裹类型划分。';
     html += '</div>';
     html += '</div>';
@@ -2057,9 +2057,12 @@ function renderTable() {
             : '';
         const ddlClass = getDdlClass(row.launch_ddl);
         // 上架DDL: 未调整过 = 只读展示系统计算值 + ✎; 已调整 = 日期输入框 (清空保存=恢复系统值)
-        const ddlCell = row.launch_ddl_has_note
-            ? '<input type="date" class="cell-select" style="width:132px;" data-spu="' + row.spu + '" data-field="launch_ddl" value="' + escapeHtml(row.launch_ddl || '') + '" onchange="onCellChange(this)" title="手工调整的上架DDL; 清空并保存=恢复系统计算值">'
-            : '<span class="cell-readonly" data-spu="' + row.spu + '" data-field="launch_ddl" data-fallback="' + escapeHtml(row.launch_ddl || '') + '" onclick="activateDateEdit(this)" title="点击调整上架DDL">' + (row.launch_ddl || '<span class="no-record">-</span>') + ' <span style="font-size:10px;color:#1976d2;cursor:pointer;">&#9998;</span></span>';
+        // 2026-12-09: 上架DDL 仅管理员可编辑; 非管理员只读展示(无 ✎、不可点)
+        const ddlCell = !isAdmin
+            ? '<span class="cell-readonly" title="仅管理员可调整上架DDL">' + (row.launch_ddl || '<span class="no-record">-</span>') + '</span>'
+            : row.launch_ddl_has_note
+                ? '<input type="date" class="cell-select" style="width:132px;" data-spu="' + row.spu + '" data-field="launch_ddl" value="' + escapeHtml(row.launch_ddl || '') + '" onchange="onCellChange(this)" title="手工调整的上架DDL; 清空并保存=恢复系统计算值">'
+                : '<span class="cell-readonly" data-spu="' + row.spu + '" data-field="launch_ddl" data-fallback="' + escapeHtml(row.launch_ddl || '') + '" onclick="activateDateEdit(this)" title="点击调整上架DDL">' + (row.launch_ddl || '<span class="no-record">-</span>') + ' <span style="font-size:10px;color:#1976d2;cursor:pointer;">&#9998;</span></span>';
         const noteVal = (spuNoteDraft[row.spu] !== undefined) ? spuNoteDraft[row.spu] : (spuNotes[row.spu] ? spuNotes[row.spu].content : '');
 
         // ===== v2 可编辑字段渲染 =====
