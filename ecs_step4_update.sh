@@ -432,33 +432,57 @@ W5=$(count_in "$APP/na/sku_eval.py" '落节假日提前到节前最后工作日'
 [ "$W5" -ge 1 ] && ok "页面即时重算注释口径已同步" || bad "即时重算注释未更新"
 echo "  提示: DDL落周末/假日提前到节前最后工作日(12/6周日→12/4周五), 调休上班日不提前; 需重跑「处理并生成报告」。"
 
-say "4.27 nginx 上传限制修复（2026-12-09）"
-# 前端超时已改 30 分钟、应用层 250MB；nginx 若还是 200m/180s 会先掐断上传。
-# 幂等：只原地替换 ECS 上现有指令的数值，先备份，不改域名/HTTPS 等其他配置。
-NGX_CONFS=$(grep -rlE 'proxy_pass[[:space:]]+http://127\.0\.0\.1:8092|client_max_body_size' \
-  /etc/nginx 2>/dev/null | grep -v '\.bak' | head -10)
+say "4.27 nginx 上传限制核查 + 清理（2026-12-09 v2）"
+# ECS 实证（2026-12-09）：8092 中台为直连，nginx 只服务 80 端口旧 new-arrival 系统。
+# 上一版 4.27 误把 new-arrival 当目标修改，且备份落在 sites-enabled（被 nginx include），
+# 触发 "duplicate default server ... new-arrival.bak.20261209" → nginx -t 失败。本版清理并纠正。
+
+# 1) 恢复上一版误改：new-arrival 回到原始 200m/180s（它不参与中台上传）
+if [ -f /etc/nginx/sites-enabled/new-arrival ]; then
+  sed -i -E 's/client_max_body_size[[:space:]]+500m/client_max_body_size 200m/g; s/proxy_read_timeout[[:space:]]+1800s/proxy_read_timeout 180s/g' /etc/nginx/sites-enabled/new-arrival 2>/dev/null || true
+  ok "已恢复 new-arrival 原始 200m/180s（80 旧系统，不参与中台上传）"
+fi
+
+# 2) 关键清理：把 .bak.20261209 移出 nginx 加载目录。
+# sites-enabled/* 会被 include，备份是完整 server 块 → duplicate default_server，nginx -t 必失败。
+mkdir -p /opt/sku-spu/nginx-backups
+MOVED=0
+for bak in /etc/nginx/sites-enabled/*.bak.20261209 /etc/nginx/sites-available/*.bak.20261209; do
+  [ -f "$bak" ] || continue
+  mv -f "$bak" /opt/sku-spu/nginx-backups/ 2>/dev/null && MOVED=$((MOVED+1))
+done
+if [ "$MOVED" -gt 0 ]; then
+  ok "已把 $MOVED 个 .bak.20261209 移出 nginx 加载目录 → /opt/sku-spu/nginx-backups/（消除 duplicate default server）"
+else
+  echo "  （nginx 目录无遗留备份，无需清理）"
+fi
+
+# 3) 核查 8092 是否走 nginx（实证为直连，预期为空）
+NGX_CONFS=$(grep -rlE 'proxy_pass[[:space:]]+http://127\.0\.0\.1:8092' \
+  /etc/nginx 2>/dev/null | grep -v '\.bak' | sort -u | head -10)
 if [ -z "$NGX_CONFS" ]; then
-  warn "未找到 nginx 反代配置（可能直连 8092，或配置在别处）—— 跳过；如走 nginx 请手工核对"
+  ok "8092 为直连（未走 nginx）—— nginx 上传限制与中台无关，无需调整"
 else
   for f in $NGX_CONFS; do
-    cp -a "$f" "$f.bak.20261209" 2>/dev/null || true
+    BAK="/opt/sku-spu/nginx-backups/$(basename "$f").20261209"
+    [ -f "$BAK" ] || cp -p "$f" "$BAK" 2>/dev/null || true
     sed -i -E 's/client_max_body_size[[:space:]]+[0-9]+[mMkKgG]?/client_max_body_size 500m/g' "$f"
     sed -i -E 's/proxy_read_timeout[[:space:]]+[0-9]+[sSmMhH]?/proxy_read_timeout 1800s/g' "$f"
-    ok "已更新 $f（备份 $f.bak.20261209）"
+    ok "已更新 8092 反代配置 $f（备份在 /opt/sku-spu/nginx-backups/，不在 nginx 加载目录）"
   done
-  if command -v nginx >/dev/null 2>&1 && nginx -t 2>/dev/null; then
-    ok "nginx 配置语法校验通过"
-    systemctl reload nginx 2>/dev/null && ok "nginx 已 reload（新上传限制生效）" \
-      || warn "reload 失败，请手工执行 systemctl reload nginx"
-  else
-    bad "nginx -t 校验失败 —— 请用备份回滚并检查配置"
-  fi
-  N1=$(grep -rE 'client_max_body_size[[:space:]]+500m' /etc/nginx 2>/dev/null | grep -v '\.bak' | wc -l)
-  N2=$(grep -rE 'proxy_read_timeout[[:space:]]+1800s' /etc/nginx 2>/dev/null | grep -v '\.bak' | wc -l)
-  [ "$N1" -ge 1 ] && ok "ECS 上 client_max_body_size=500m 已生效（$N1 处）" || bad "ECS 上传大小限制未更新"
-  [ "$N2" -ge 1 ] && ok "ECS 上 proxy_read_timeout=1800s 已生效（$N2 处）" || bad "ECS 上传超时未更新"
 fi
-echo "  提示: gunicorn 保持 workers=1（保护异常确认行级 version 一致性），上传限制由 nginx 放宽。"
+
+# 4) nginx -t 校验（回显真实错误，不吞 stderr）
+NGX_TEST_OUT=$(nginx -t 2>&1)
+NGX_TEST_RC=$?
+if [ "$NGX_TEST_RC" -eq 0 ]; then
+  ok "nginx -t 校验通过"
+  systemctl reload nginx >/dev/null 2>&1 && ok "nginx 已 reload" || warn "reload 失败，请手工 systemctl reload nginx"
+else
+  echo "$NGX_TEST_OUT" | sed 's/^/    | /'
+  bad "nginx -t 仍失败 —— 看上方原始错误；若仍是 duplicate default server，检查 sites-enabled 下是否有多余 server 块"
+fi
+echo "  提示: 8092 既为直连，上传慢/超时的服务端限制是 gunicorn timeout=180s（非 nginx）；前端已 30min + 本地瘦身。"
 echo "  提示: 页面慢的问题后续用接口分页/前端分片处理，本次不动并发模型。"
 
 say "5. 子账号文件自查"
