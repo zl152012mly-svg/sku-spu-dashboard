@@ -717,7 +717,7 @@ if [ -f "$_RL" ]; then
   T4=$(count_in "$_RL" 'function renderActiveModule(force)')
   T5=$(count_in "$_RL" 'renderActiveModule();')
   T6=$(count_in "$_RL" 'window.__rlTrendInitSig')
-  T7=$(count_in "$_RL" 'function msSetSelectedQuiet(id, values)')
+  T7=$(count_in "$_RL" 'const setSel = function (id, values)')
   [ "$T1" -ge 1 ] && ok "快照后台写入函数存在" || bad "后台快照写入缺失"
   [ "$T2" -ge 1 ] && ok "快照低级别压缩已启用" || bad "仍用 level9 同步压缩"
   [ "$T3" -eq 0 ] && ok "遮罩不再等待快照写入" || bad "同步快照仍挡首屏"
