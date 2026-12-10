@@ -675,6 +675,21 @@ def compute_new_colors(base_dir, color_archive=None):
         listing_status[(store, msku)] = status
     wb.close()
     wm = _read_csv_any(f_wm)
+    # 2026-12-10 P1 防御: Walmart 槽位被传错文件(如套件成员表/红线价CSV)时,
+    # 原代码 r['SKU'] 直接抛 KeyError:'SKU', 页面只显示看不懂的英文异常且整批新色判定失败。
+    # 这里先校验必需列, 缺列就抛可读中文错误 —— 明确「哪个槽位、需要什么表头、实际收到什么」,
+    # 让运营一眼知道去【系统设置→Walmart上架链接】重传正确的 Walmart ItemReport。
+    _wm_cols = list(wm.columns)
+    _wm_required = {'SKU', 'Publish Status'}
+    if not _wm_required.issubset(set(_wm_cols)):
+        _missing = sorted(_wm_required - set(_wm_cols))
+        raise ValueError(
+            'Walmart 上架链接数据源文件内容不对：缺少必需列 %s。'
+            '该槽位需要 Walmart ItemReport（表头含 SKU、Publish Status、Lifecycle Status），'
+            '实际读到的表头是 [%s]。'
+            '常见原因：把「SKU平台信息套件成员货品体现」表误传到了 Walmart 槽位。'
+            '请到【系统设置 → 数据源管理 → Walmart上架链接】重新上传正确的 ItemReport 后重跑。'
+            % (', '.join(_missing), ', '.join(str(c) for c in _wm_cols[:12])))
     for _, r in wm.iterrows():
         sku = str(r['SKU'] or '').strip()
         if not sku:

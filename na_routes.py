@@ -1236,6 +1236,56 @@ def index():
     )
 
 
+# ============ 报告/新色接口 进程内基础数据缓存（2026-12-10 首屏提速）============
+# 目的：report_data.json / new_color_data.json 每次打开都要 json.load（数 MB）+ apply_confirmations
+# 全量重算，是「关掉重进每个模块都慢」的主因之一。缓存【基础 json.load 结果】，
+# 动态部分（数据源时间横幅 / SKU 异常确认重算 / 款式选项 / 新色错误诊断）每次请求仍重算，
+# 保证「上传新数据源→黄字提醒」「确认异常→SPU 结论变化」这两个业务语义不被缓存吞掉。
+# 缓存键 = 数据文件 mtime+size + 异常确认镜像 mtime + 备货备注镜像 mtime：
+#   ① 重新处理重写数据文件 → 换 key；
+#   ② 运营确认异常 / 改备货备注 → 镜像 mtime 变 → 换 key；
+#   ③ 仅上传数据源（未重算）→ key 不变，但 source_files_live 每次现算 → stale 提示照常亮。
+# workers=1（单进程多线程）下用 Lock 防并发重复 load。
+import threading as _threading
+_NA_JSON_CACHE = {}
+_NA_JSON_LOCK = _threading.Lock()
+
+
+def _na_file_sig(path):
+    try:
+        st = path.stat()
+        return '%d:%d' % (int(st.st_mtime), st.st_size)
+    except OSError:
+        return 'none'
+
+
+def _na_cache_key(data_path):
+    return (str(data_path), _na_file_sig(data_path),
+            _na_file_sig(SA_NOTE_FILE), _na_file_sig(STOCK_NOTE_FILE))
+
+
+def _na_cached_json(data_path):
+    """返回 (data_copy, mtime_str)：基础 json.load 结果按 key 缓存，调用方拿到的是副本可自由改写。"""
+    key = _na_cache_key(data_path)
+    with _NA_JSON_LOCK:
+        hit = _NA_JSON_CACHE.get(key)
+        if hit is None:
+            with open(data_path, 'r', encoding='utf-8') as f:
+                base = json.load(f)
+            if len(_NA_JSON_CACHE) > 4:
+                _NA_JSON_CACHE.clear()   # 只留最近两版，避免多代报告堆积占内存
+            _NA_JSON_CACHE[key] = base
+            hit = base
+        # 浅拷贝顶层 dict 即可：下面只改顶层键，不改嵌套结构
+        data = dict(hit)
+    try:
+        mtime_str = datetime.datetime.fromtimestamp(
+            data_path.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+    except OSError:
+        mtime_str = ''
+    return data, mtime_str
+
+
 @bp.route('/api/report-data')
 @auth.role_required('sub')
 def api_report_data():
@@ -1251,18 +1301,14 @@ def api_report_data():
     if not report_data_path.exists():
         return jsonify({'error': '报告数据不存在, 请先处理数据'}), 404
 
-    with open(report_data_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
+    # 2026-12-10: 基础数据走缓存（json.load 只在文件/异常确认/备注变化时重跑）
+    data, mtime_str = _na_cached_json(report_data_path)
 
     # v9 (2026-11-12): 看板头部横幅 ——「报表生成时间 + 各数据源上传时间」。
     # snapshot_file_mtime = report_data.json 的磁盘更新时间 (老快照没有 generated_at 也能判断);
     # source_files = 按用途过滤的数据源实时快照 (文件名/上传时间), 60 秒进程内缓存。
     # 前端用两者对比, 数据源比快照新时黄字提醒「请重新处理」, 避免本次这种盲区。
-    try:
-        data['snapshot_file_mtime'] = datetime.datetime.fromtimestamp(
-            report_data_path.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
-    except OSError:
-        data['snapshot_file_mtime'] = ''
+    data['snapshot_file_mtime'] = mtime_str
     data['source_files'] = _sources_snapshot('na')
 
     # 附加 style_options (款式表中的运营组/运营 distinct 集合)
@@ -1298,15 +1344,11 @@ def api_new_color():
             )
     if not path.exists():
         return jsonify({'error': '新色数据不存在, 请先处理数据'}), 404
-    with open(path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
+    # 2026-12-10: 基础数据走缓存（new_color_data.json 数 MB，json.load 是首屏慢的主因之一）
+    data, mtime_str = _na_cached_json(path)
     # v8 (2026-11-12): 即使是很老的冻结快照(没有 generated_at), 也能从文件 mtime
     # 判断「处理并生成报告」是否真的重写过 new_color_data.json, 避免把旧结果当成新判定。
-    try:
-        data['snapshot_file_mtime'] = datetime.datetime.fromtimestamp(
-            path.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
-    except OSError:
-        data['snapshot_file_mtime'] = ''
+    data['snapshot_file_mtime'] = mtime_str
     # v9 (2026-11-12): 接口侧另附数据源实时快照(文件名/上传时间)。快照内嵌的
     # source_files 只有重跑后才有, 老快照用它无法判断「数据源是不是刚传的」;
     # 这份 live 快照让前端即使面对老快照也能对比出「数据源比快照新」。

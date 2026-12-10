@@ -569,7 +569,18 @@ function switchView(view) {
         loadNewColor();
     }
     // 系统设置：每次进入都回到第一个分页「数据源管理」（含 ?view=dm 直达 / 更换数据源跳转）
-    if (view === 'upload') switchDmTab(1);
+    // 2026-12-10 首屏减负：账号/DDL 配置/数据源列表只在真正进入系统设置时加载一次，
+    // 不再让新品/新色/红线价首屏白跑这 3 个接口（管理员进任何视图都会无条件跑，拖慢首屏）
+    if (view === 'upload') {
+        switchDmTab(1);
+        if (isAdmin && !window.__adminSetupLoaded) {
+            window.__adminSetupLoaded = true;
+            if (typeof renderCards === 'function') renderCards();
+            if (typeof acctLoad === 'function') acctLoad();
+            if (typeof ddlCfgLoad === 'function') ddlCfgLoad();
+            setTimeout(function(){ refreshSources(false); }, 120);
+        }
+    }
 }
 
 // 系统设置三个分页（2026-11-04）：纯函数声明，供前部 initConsole/switchView 安全调用
@@ -597,7 +608,7 @@ function switchDmTab(n) {
         window.__naViewFromUrl = true;   // 标记: 已按 URL 直达切换, 末尾默认初始化不再覆盖
         switchView(target);
     }
-    if (isAdmin) { acctLoad(); ddlCfgLoad(); }
+    // 2026-12-10: acctLoad/ddlCfgLoad 移到 switchView('upload') 按需加载，此处不再无条件执行
     if (!isAdmin) installRoleLock();
 })();
 
@@ -1249,6 +1260,9 @@ function refreshSources(manual, attempt) {
 
 // ========== 处理数据 ==========
 function runProcess() {
+    // 2026-12-10：记录触发来源视图，供完成后「查看报告」按钮按来源智能跳转。
+    // （modal 遮罩期间用户无法切视图，currentViewGlobal 此刻即触发源）
+    window.__processTriggerView = currentViewGlobal;
     const btn = document.getElementById('runBtn');
     btn.disabled = true;
     btn.textContent = '处理中...';
@@ -1270,17 +1284,25 @@ function runProcess() {
                     html += '<div class="log-box" style="color:#ff8a80;">脚本执行失败但未输出错误信息。可能原因: Flask调试模式reloader冲突、文件被占用或Python环境异常。<br>已自动关闭调试模式，请重试。</div>';
                 }
             });
+            const triggerView = window.__processTriggerView || 'upload';
+            // 2026-12-10: 「查看报告」按来源智能跳转，避免从新色/系统设置触发后被硬拽到新品页
+            //   - new-arrival：留在本页（下面已 loadReport 刷新）
+            //   - new-color：跳回新色页（下面已 loadNewColor 刷新，这里只切视图）
+            //   - upload(系统设置)：新品视角最常用，跳新品并同步左侧高亮
             if (data.report_exists) {
-                html += '<div style="text-align:center;margin-top:12px;"><button class="btn btn-primary" onclick="closeModal();switchView(\'new-arrival\');">查看报告</button></div>';
-                dataLoaded = false;
+                html += '<div style="text-align:center;margin-top:12px;"><button class="btn btn-primary" onclick="goReportFrom(' + JSON.stringify(triggerView) + ')">查看报告</button></div>';
             }
             document.getElementById('modalTitle').textContent = data.success ? '处理完成!' : '处理完成(有警告)';
             document.getElementById('modalContent').innerHTML = html;
             btn.disabled = false;
             btn.textContent = '处理并生成报告';
             refreshSources();
+            // 2026-12-10: 处理成功后统一失效所有业务页缓存标志，
+            // 确保从任意入口触发处理后，切到新品/新色都是最新数据（修「处理后新色内容无变化」）
+            dataLoaded = false;
+            ncDataLoaded = false;
             // 业务页发起的重算("按当前数据源重算"): 完成后按当前数据源刷新本页内容
-            if (currentViewGlobal === 'new-color') { ncDataLoaded = false; loadNewColor(); }
+            if (currentViewGlobal === 'new-color') { loadNewColor(); }
             else if (currentViewGlobal === 'new-arrival') { loadReport(); }
         })
         .catch(err => {
@@ -1312,6 +1334,49 @@ function goSourceMgr() {
         switchView('upload');
     }
 }
+// 2026-12-10: 处理完成弹窗「查看报告」按来源智能跳转。
+// triggerView = 触发处理时的视图（upload 系统设置 / new-arrival 新品 / new-color 新色）。
+//   - new-arrival: 留本页（loadReport 已在 runProcess 回调里刷新，无需切）
+//   - new-color:   切回新色视图（loadNewColor 已刷新）
+//   - upload:      跳新品（默认看报告）；工作台嵌入时走父框架导航同步左侧高亮
+function goReportFrom(triggerView) {
+    closeModal();
+    if (triggerView === 'new-color') { switchView('new-color'); return; }
+    if (triggerView === 'new-arrival') { switchView('new-arrival'); return; }
+    // upload（系统设置）→ 跳新品，复用父框架导航协议
+    const target = 'xp', view = 'new-arrival';
+    if (window.parent && window.parent !== window) {
+        try { window.parent.postMessage({ type: 'na-console-nav', view: target }, '*'); } catch (e) {}
+        var url = '/na/?view=' + target + '&embed=1&v={{ ASSET_VER }}';
+        var timer = setTimeout(function(){ location.href = url; }, 2000);
+        var onAck = function(ev){
+            if (ev.data && ev.data.type === 'na-console-nav-ack') {
+                clearTimeout(timer);
+                window.removeEventListener('message', onAck);
+            }
+        };
+        window.addEventListener('message', onAck);
+        // 父框架导航到 xp iframe 后，该 iframe 可能是新建的（首次加载会自行取数），
+        // 也可能是保活复用（旧数据）——通知它按最新报告重取一次。
+        try {
+            setTimeout(function(){
+                var frames = window.parent.document.querySelectorAll('iframe[data-view="xp"]');
+                frames.forEach(function(f){
+                    try { f.contentWindow.postMessage({ type: 'na-reload-report' }, '*'); } catch (e) {}
+                });
+            }, 300);
+        } catch (e) {}
+    } else {
+        switchView(view);
+    }
+}
+// 父框架跳来的 xp iframe 若保活复用，收到消息后按最新报告重取一次
+window.addEventListener('message', function(ev){
+    if (ev.data && ev.data.type === 'na-reload-report') {
+        dataLoaded = false; ncDataLoaded = false;
+        if (currentViewGlobal === 'new-arrival') loadReport();
+    }
+});
 // 按当前数据源重算: 复用 runProcess (处理完成回调里会按 currentViewGlobal 刷新本页)
 function recalcFromSources() { runProcess(); }
 // ========== 报告渲染 ==========
@@ -3651,10 +3716,9 @@ function exportNcCSV() {
 // 初始化: 管理员默认数据管理, 子账户默认新品跟进
 // (工作台 ?view= 直达时 initConsole 已切换好视图, 此处【不再覆盖】——
 //  修复 bug: 末尾默认初始化会覆盖直达视图, 导致"点新色跟进却显示新品/数据管理内容")
-if (isAdmin) {
-    renderCards();
-    setTimeout(function() { refreshSources(false); }, 300);
-}
+// 2026-12-10: 原来的 renderCards()+refreshSources() 已移入 switchView('upload') 按需加载。
+// 管理员从 console 打开默认落在 clean(清洗)视图，na iframe 若以 ?view=dm 直达会由
+// initConsole→switchView('upload') 触发加载；若以 xp/nc 直达则不跑，首屏少 3 个接口。
 if (!window.__naViewFromUrl) {
     switchView(isAdmin ? 'upload' : 'new-arrival');
 }

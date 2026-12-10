@@ -535,6 +535,68 @@ else
   bad "未找到 $RL"
 fi
 
+say "4.30 跳转修复 + 首屏提速自查（2026-12-10）"
+NAHTML="$APP/templates/na_index.html"
+NAROUTES="$APP/na_routes.py"
+if [ -f "$NAHTML" ] && [ -f "$NAROUTES" ]; then
+  N1=$(count_in "$NAHTML" 'window.__processTriggerView = currentViewGlobal')
+  N2=$(count_in "$NAHTML" 'function goReportFrom(triggerView)')
+  N3=$(count_in "$NAHTML" 'window.__adminSetupLoaded')
+  N4=$(count_in "$NAHTML" "type: 'na-reload-report'")
+  R1=$(count_in "$NAROUTES" '_NA_JSON_CACHE = {}')
+  R2=$(count_in "$NAROUTES" '_na_cached_json(report_data_path)')
+  R3=$(count_in "$NAROUTES" '_na_cached_json(path)')
+  R4=$(count_in "$NAROUTES" '_na_file_sig(SA_NOTE_FILE)')
+  [ "$N1" -ge 1 ] && ok "处理触发来源已记录" || bad "触发来源缺失"
+  [ "$N2" -ge 1 ] && ok "查看报告按来源智能跳" || bad "goReportFrom 缺失"
+  [ "$N3" -ge 1 ] && ok "账号/DDL 配置按需加载" || bad "按需加载标志缺失"
+  [ "$N4" -ge 1 ] && ok "保活 iframe 报告刷新通知存在" || bad "报告刷新通知缺失"
+  [ "$R1" -ge 1 ] && ok "报告接口缓存已启用" || bad "接口缓存缺失"
+  [ "$R2" -ge 1 ] && ok "report-data 走缓存" || bad "report-data 未走缓存"
+  [ "$R3" -ge 1 ] && ok "new-color 走缓存" || bad "new-color 未走缓存"
+  [ "$R4" -ge 1 ] && ok "缓存键含异常确认(防脏读)" || bad "缓存键缺异常确认签名"
+  echo "  提示: 接口缓存需 restart 生效；拉取脚本已在本段前 restart（4.28）。若仍未重启请手工 systemctl restart sku-spu.service。"
+else
+  bad "未找到 na_index.html 或 na_routes.py"
+fi
+
+say "4.31 Walmart 槽位传错文件防御自查（2026-12-10）"
+NCM="$APP/na/new_color_module.py"
+if [ -f "$NCM" ]; then
+  G1=$(count_in "$NCM" "_wm_required = {'SKU', 'Publish Status'}")
+  G2=$(count_in "$NCM" '缺少必需列')
+  G3=$(count_in "$NCM" '实际读到的表头是')
+  G4=$(count_in "$NCM" '重新上传正确的 ItemReport')
+  [ "$G1" -ge 1 ] && ok "Walmart 必需列校验已加" || bad "缺少必需列校验"
+  [ "$G2" -ge 1 ] && ok "缺列抛可读中文错误(非 KeyError)" || bad "缺列错误提示缺失"
+  [ "$G3" -ge 1 ] && ok "异常带实际表头(便于定位传错文件)" || bad "实际表头提示缺失"
+  [ "$G4" -ge 1 ] && ok "提示重传 Walmart 槽位" || bad "重传提示缺失"
+  echo "  提示: 本防御只改错误提示；当前 Walmart 槽位文件内容仍需重传正确 ItemReport 才会真正恢复新色判定。"
+else
+  bad "未找到 na/new_color_module.py"
+fi
+
+say "4.32 上传入口收敛自查（2026-12-10）"
+_APPU="$APP/app.py"
+_JSU="$APP/static/app.js"
+_HTMLU="$APP/templates/index.html"
+if [ -f "$_APPU" ] && [ -f "$_JSU" ] && [ -f "$_HTMLU" ]; then
+  U1=$(count_in "$_APPU" 'def _upload_entry_closed():')
+  U2=$(count_in "$_APPU" 'return _upload_entry_closed()')
+  D1=$(count_in "$_HTMLU" 'btn-pick-ref')
+  D2=$(count_in "$_HTMLU" 'id="file-input"')
+  J1=$(count_in "$_JSU" 'function uploadRef(')
+  J2=$(count_in "$_JSU" 'guideRebuild.disabled = !RAW')
+  [ "$U1" -ge 1 ] && ok "旧上传接口封禁守卫存在" || bad "封禁守卫缺失"
+  [ "$U2" -ge 8 ] && ok "8个旧上传接口已封(410)" || bad "封禁接口数不足: $U2"
+  [ "$D1" -eq 0 ] && [ "$D2" -eq 0 ] && ok "旧上传DOM已清除" || bad "旧上传DOM残留"
+  [ "$J1" -eq 0 ] && ok "旧上传JS函数已清除" || bad "旧上传JS残留"
+  [ "$J2" -ge 1 ] && ok "引导卡重算按钮状态同步保留" || bad "重算按钮状态同步缺失"
+  echo "  提示: 全部数据源统一在【系统设置→数据源管理】上传；旧页面8个上传接口返回410。"
+else
+  bad "未找到 app.py / app.js / index.html"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

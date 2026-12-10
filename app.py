@@ -39,6 +39,20 @@ def now_bj(fmt='%Y-%m-%d %H:%M:%S'):
     return datetime.now(BJ_TZ).strftime(fmt)
 
 
+# ============================ 上传入口收敛（2026-12-10） ============================
+# 全部数据源统一到【系统设置 → 数据源管理】(na_routes /na/api/upload) 上传，
+# 清洗看板旧的 8 个上传接口在此关闭（410 Gone），避免多头上传导致数据源不一致
+# （如 Walmart 槽位被旧入口传成套件成员表 → 新色判定 KeyError）。
+# 只封路由入口，内部 helper/解析函数保留供系统设置桥接与其它链路复用。
+def _upload_entry_closed():
+    return jsonify({
+        'ok': False,
+        'closed': True,
+        'msg': '此上传入口已关闭。请到【工作台 → 系统设置 → 数据源管理】上传所有数据源，'
+               '上传成功后会自动同步到本看板，再点「按当前数据源重算」即可生效。'
+    }), 410
+
+
 # 计算进度（供前端轮询 /api/progress 显示进度条）
 # 结构：{running, pct, stage, started_at, finished_at, error, ok}
 PROGRESS = {'running': False, 'pct': 0, 'stage': '', 'started_at': None,
@@ -1056,7 +1070,8 @@ def api_reference():
 
 @app.route('/api/reference/upload', methods=['POST'])
 def api_reference_upload():
-    """上传/更新转单表（xlsx）。保留历史版本，切换为当前版本。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
@@ -1099,7 +1114,8 @@ def api_reference_upload():
 
 @app.route('/api/upload/lingxing', methods=['POST'])
 def api_upload_lingxing():
-    """上传/更新领星清单 xlsx（MSKU/状态/店铺/ASIN）。校验后留档，供重算。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
@@ -1144,8 +1160,8 @@ def api_upload_lingxing():
 
 @app.route('/api/upload/walmart', methods=['POST'])
 def api_upload_walmart():
-    """上传/更新 walmart 后台报表（.csv，或 .zip 内含 csv）。
-    SKU / Item ID / Publish Status。校验后留档，供重算。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
@@ -1207,8 +1223,8 @@ def api_upload_walmart():
 
 @app.route('/api/upload/admin', methods=['POST'])
 def api_upload_admin():
-    """上传/更新「所有库存货品管理员检查表」（.xlsx 或 .csv）。
-    需含列 唯一SKU / 名称（匹配键）与 品类_3（取值）。校验后留档，供重算回填「品类」列。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
@@ -1263,12 +1279,8 @@ def api_upload_admin():
 
 @app.route('/api/upload/temu', methods=['POST'])
 def api_upload_temu():
-    """上传/更新「Temu 报表」（第 6 步独立上传源，Option ②）。
-
-    2026-10-12 多文件改造：支持一次选择 1~2 个文件，A/B 类按各 sheet 表头自动判定、
-    分别留档 latest_temu_a.xlsx / latest_temu_b.xlsx（同类型后传覆盖前传；
-    单文件同时含 A/B sheet 时两槽共用该文件）。全部文件解析校验通过才落盘
-    （任一失败整体不入库），供重算合并（成员货品键：富化已有 + 仅追加全新）。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     files = [f for f in request.files.getlist('file') if f and f.filename]
     if not files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
@@ -1392,11 +1404,8 @@ def _validate_ops_book(path):
 
 @app.route('/api/upload/ops', methods=['POST'])
 def api_upload_ops():
-    """上传/更新「产品运营表」（第 7 步，Amazon 店铺运营/运营组查询源）。
-
-    支持 .xlsx，多 sheet（如「综合组-AMZ」「AMZ组」），各 sheet 需含 SPU 列
-    （别名列 新SPU1/新SPU2… 自动纳入），并含 运营 / 运营组 列。
-    校验后留档 latest_ops.xlsx，供重算时按店铺 + SPU 查运营归属。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
@@ -1458,9 +1467,8 @@ def api_upload_ops():
 @app.route('/api/remove/ops', methods=['POST'])
 @auth.role_required('admin')
 def api_remove_ops():
-    """移除已上传的「产品运营表」（方案A：移除后自动沿用新品/新色上传的款式表）。
-
-    同时写 ops_removed.json 标记，避免服务重启时从云端把旧文件又恢复回来。"""
+    """[已关闭] 数据源操作入口统一到系统设置。"""
+    return _upload_entry_closed()
     removed = []
     for p, tag in ((LATEST_OPS, 'latest_ops.xlsx'), (OPS_META, 'ops_meta.json')):
         try:
@@ -1491,7 +1499,8 @@ def api_remove_ops():
 
 @app.route('/api/upload', methods=['POST'])
 def api_upload():
-    """上传原始报表 CSV，更新共享数据源；计算由 /api/rebuild 单独触发。"""
+    """[已关闭] 上传入口统一到系统设置。"""
+    return _upload_entry_closed()
     if 'file' not in request.files:
         return jsonify({'ok': False, 'msg': '未收到文件'}), 400
     f = request.files['file']
