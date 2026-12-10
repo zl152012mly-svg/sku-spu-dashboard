@@ -597,6 +597,34 @@ else
   bad "未找到 app.py / app.js / index.html"
 fi
 
+say "4.33 红线价历史期误清空根治自查（2026-12-10）"
+_RLS="$APP/redline_store.py"
+_RLR="$APP/redline_routes.py"
+_RLH="$APP/redline_app/index.html"
+if [ -f "$_RLS" ] && [ -f "$_RLR" ] && [ -f "$_RLH" ]; then
+  P1=$(count_in "$_RLS" 'def upsert_periods(periods):')
+  P2=$(count_in "$_RLS" 'def delete_period(period_id):')
+  P3=$(count_in "$_RLS" 'if not periods and period_count():')
+  Q1=$(count_in "$_RLR" "'/api/periods/upsert'")
+  Q2=$(count_in "$_RLR" "'/api/periods/delete'")
+  Q3=$(count_in "$_RLR" "'拒绝清空：云端已有历史期")
+  J1=$(count_in "$_RLH" 'Cloud.upsertPeriods([added])')
+  J2=$(count_in "$_RLH" 'Cloud.deletePeriod(p.id)')
+  J3=$(count_in "$_RLH" "拒绝用空数组全量同步")
+  [ "$P1" -ge 1 ] && ok "后端增量写入函数存在" || bad "upsert_periods 缺失"
+  [ "$P2" -ge 1 ] && ok "后端单期删除函数存在" || bad "delete_period 缺失"
+  [ "$P3" -ge 1 ] && ok "后端空数组同步护栏存在" || bad "空数组护栏缺失"
+  [ "$Q1" -ge 1 ] && ok "增量写入接口存在" || bad "upsert 接口缺失"
+  [ "$Q2" -ge 1 ] && ok "单期删除接口存在" || bad "delete 接口缺失"
+  [ "$Q3" -ge 1 ] && ok "全量同步空数组返回409" || bad "409 拒绝缺失"
+  [ "$J1" -ge 1 ] && ok "归档只写新增期" || bad "归档仍全量同步"
+  [ "$J2" -ge 1 ] && ok "撤回只删单期" || bad "撤回仍全量同步"
+  [ "$J3" -ge 1 ] && ok "前端空数组同步护栏存在" || bad "前端护栏缺失"
+  echo "  提示: 代码需 restart 生效；若刚同步过历史期，请让管理员打开红线价页重算一次刷新共享快照。"
+else
+  bad "未找到 redline_store.py / redline_routes.py / redline_app/index.html"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

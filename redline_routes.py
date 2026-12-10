@@ -207,11 +207,33 @@ def api_sources_remove():
     return jsonify({'ok': True, 'removed': n})
 
 
+@bp.route('/api/periods/upsert', methods=['POST'])
+@_admin_only
+def api_periods_upsert():
+    """增量写入/覆盖历史期：只写传入的 id，绝不动其它期。"""
+    b = request.get_json(force=True, silent=True) or {}
+    n = store.upsert_periods(b.get('periods') or [])
+    return jsonify({'ok': True, 'periods': n})
+
+
+@bp.route('/api/periods/delete', methods=['POST'])
+@_admin_only
+def api_periods_delete():
+    """只撤回指定期号，不再用「全量重写」实现删除。"""
+    b = request.get_json(force=True, silent=True) or {}
+    pid = b.get('period', b.get('periodId', b.get('id', 0)))
+    n = store.delete_period(pid)
+    return jsonify({'ok': True, 'deleted': n})
+
+
 @bp.route('/api/periods/sync', methods=['POST'])
 @_admin_only
 def api_periods_sync():
+    """全量替换（仅导入迁移用）：空数组且云端非空时拒绝，防误清空。"""
     b = request.get_json(force=True, silent=True) or {}
     n = store.sync_periods(b.get('periods') or [])
+    if n < 0:
+        return jsonify({'ok': False, 'msg': '拒绝清空：云端已有历史期，请使用单期撤回'}), 409
     return jsonify({'ok': True, 'periods': n})
 
 

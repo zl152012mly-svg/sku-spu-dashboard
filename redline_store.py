@@ -365,15 +365,67 @@ def list_periods(meta_only=False):
     return out
 
 
+def period_count():
+    """只数对象键，不下载内容；供同步护栏使用。"""
+    return len(_list_keys(_PREFIX_PER))
+
+
+def upsert_periods(periods):
+    """按 period id 增量写入/覆盖，不删除任何已有期次。
+
+    归档/补录走这里：即使某个浏览器本地 _periods 为空，也不会影响云端其它期。
+    """
+    n = 0
+    with _LOCK:
+        for p in (periods or []):
+            pid = p.get('period') or 0
+            if not pid:
+                continue
+            obj = {
+                'period': pid,
+                'date': p.get('date') or '',
+                'label': p.get('label') or '',
+                'b64': ''.join(p.get('chunks') or []),
+            }
+            key = _PREFIX_PER + str(pid) + '.json'
+            if _put(key, obj):
+                n += 1
+                try:
+                    _put(_period_meta_key(key), _period_meta_obj(obj))
+                except Exception:
+                    pass
+    return n
+
+
+def delete_period(period_id):
+    """只删指定期号（含轻量 meta），不再重写全量。"""
+    try:
+        pid = int(period_id)
+    except (TypeError, ValueError):
+        return 0
+    key = _PREFIX_PER + str(pid) + '.json'
+    with _LOCK:
+        n = 1 if _delete(key) else 0
+        _delete(_period_meta_key(key))
+        return n
+
+
 def sync_periods(periods):
-    """整体同步历史期：先清空再全量写入（与资料库原语义一致）。"""
+    """整体替换历史期（仅导入/迁移使用）。
+
+    2026-12-10 事故护栏：空数组且云端已有期次时拒绝执行，
+    避免浏览器 _periods=[] 时一次归档/撤回把云端全部清空。
+    """
+    periods = periods or []
+    if not periods and period_count():
+        return -1
     with _LOCK:
         for k in _list_keys(_PREFIX_PER):
             _delete(k)
         for k in _list_keys(_PREFIX_PER_META):
             _delete(k)
         n = 0
-        for p in (periods or []):
+        for p in periods:
             pid = p.get('period') or 0
             obj = {
                 'period': pid,

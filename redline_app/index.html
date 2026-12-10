@@ -1494,7 +1494,7 @@ const Cloud = {
       && (fileId === undefined || (r['文件'] || '') === (fileId || '')));
     for (const r of dels) await this.db.deleteRecord({ databaseId: DATABASE_ID, recordId: r._id });
   },
-  // 把多期历史快照整体同步到云端（最多4期，先清后写；与数据源保存共用串行链防竞态）
+  // 全量替换（仅导入/迁移用）：空数组且云端非空时拒绝，防浏览器空数组误清空
   syncPeriods: function (periods) {
     if (this.mode === 'none') return Promise.resolve();
     this._saveChain = this._saveChain
@@ -1503,15 +1503,22 @@ const Cloud = {
     return this._saveChain;
   },
   _doSyncPeriods: async function (periods) {
+    if (!periods || !periods.length) {
+      if (this.mode === 'rest') {
+        const cur = await this._fetch('/periods?meta=1');
+        if (Array.isArray(cur) && cur.length) throw new Error('云端已有历史期，拒绝用空数组全量同步');
+      }
+      return;
+    }
     if (this.mode === 'rest') {
-      const payload = periods.map(function (p) { return { period: p.id || 0, date: p.date || '', label: p.label || '', chunks: Cloud.pack({ rows: p.rows || [] }) }; });
+      const payload = periods.map(function (p) { return { period: p.id || 0, date: p.date || '', label: p.label || '', chunks: Cloud.pack({ rows: p.rows || [], pStart: p.pStart || '', pEnd: p.pEnd || '' }) }; });
       await this._restPost('/periods/sync', { periods: payload });
       return;
     }
     const old = await this.queryPeriods();
     for (const r of old) await this.db.deleteRecord({ databaseId: 'qYAZ8rShRGqSLyWLQbtWXP', recordId: r._id });
     for (const p of periods) {
-      const chunks = this.pack({ rows: p.rows || [] });
+      const chunks = this.pack({ rows: p.rows || [], pStart: p.pStart || '', pEnd: p.pEnd || '' });
       for (let c = 0; c < chunks.length; c++) {
         await this.db.addRecord({ databaseId: 'qYAZ8rShRGqSLyWLQbtWXP', properties: {
           '期次': { number: p.id || 0 },
@@ -1521,6 +1528,57 @@ const Cloud = {
           '数据': { text: chunks[c] }
         }});
       }
+    }
+  },
+  // 增量写：归档/补录只写新增期，绝不全量重写（2026-12-10 事故根治）
+  upsertPeriods: function (periods) {
+    if (this.mode === 'none' || !periods || !periods.length) return Promise.resolve();
+    this._saveChain = this._saveChain
+      .then(() => this._doUpsertPeriods(periods))
+      .catch(e => { console.error('历史期增量写入失败', e); });
+    return this._saveChain;
+  },
+  _doUpsertPeriods: async function (periods) {
+    const payload = periods.map(function (p) { return { period: p.id || 0, date: p.date || '', label: p.label || '', chunks: Cloud.pack({ rows: p.rows || [], pStart: p.pStart || '', pEnd: p.pEnd || '' }) }; });
+    if (this.mode === 'rest') {
+      await this._restPost('/periods/upsert', { periods: payload });
+      return;
+    }
+    // 旧资料库模式：只删同期再插，绝不动其它期
+    const old = await this.queryPeriods();
+    const ids = payload.map(p => p.period);
+    for (const r of old) {
+      if (ids.indexOf(Cloud._f(r, 'period') || 0) >= 0) await this.db.deleteRecord({ databaseId: 'qYAZ8rShRGqSLyWLQbtWXP', recordId: r._id });
+    }
+    for (const p of payload) {
+      const chunks = p.chunks;
+      for (let c = 0; c < chunks.length; c++) {
+        await this.db.addRecord({ databaseId: 'qYAZ8rShRGqSLyWLQbtWXP', properties: {
+          '期次': { number: p.period },
+          '日期': { text: p.date },
+          '标签': { text: p.label },
+          '分块': { number: chunks.length === 1 ? 0 : c + 1 },
+          '数据': { text: chunks[c] }
+        }});
+      }
+    }
+  },
+  // 单期撤回：只删指定 id，不再用「全量重写」实现
+  deletePeriod: function (periodId) {
+    if (this.mode === 'none') return Promise.resolve();
+    this._saveChain = this._saveChain
+      .then(() => this._doDeletePeriod(periodId))
+      .catch(e => { console.error('历史期撤回失败', e); });
+    return this._saveChain;
+  },
+  _doDeletePeriod: async function (periodId) {
+    if (this.mode === 'rest') {
+      await this._restPost('/periods/delete', { period: periodId });
+      return;
+    }
+    const old = await this.queryPeriods();
+    for (const r of old) {
+      if ((Cloud._f(r, 'period') || 0) === Number(periodId)) await this.db.deleteRecord({ databaseId: 'qYAZ8rShRGqSLyWLQbtWXP', recordId: r._id });
     }
   }
 };
@@ -4042,15 +4100,16 @@ function pushPeriod(label, rows, pStart, pEnd) {
                      pStart: pStart || '', pEnd: pEnd || '', rows: compact });
   if (_periods.length > MAX_PERIODS) _periods = _periods.slice(0, MAX_PERIODS);
   savePeriods();
-  // 云端模式：把多期历史同步到工作台共享存储（协作者可见）
+  // 云端模式：只增量写新增的这一期；绝不再全量重写（防本地空数组清空云端）
   if (Cloud.available && !_cloudRestoring) {
+    const added = _periods[0];
     toast('正在保存「上期」并同步到工作台共享存储…');
-    Cloud.syncPeriods(_periods)
+    Cloud.upsertPeriods([added])
       .then(() => toast('✓ 已保存为「上期」并同步到工作台共享存储'))
-      .catch(e => { console.error('历史期云端同步失败', e); toast('⚠ 历史期同步失败：' + e.message); });
+      .catch(e => { console.error('历史期增量同步失败', e); toast('⚠ 历史期同步失败：' + e.message); });
   }
 }
-/* 撤回某期历史：本机删除 + 云端重写（syncPeriods 会先清空历史期记录再回写剩余期） */
+/* 撤回某期历史：本机删除 + 云端单期删除（不再全量重写） */
 function removePeriod(idx) {
   if (!RL_IS_ADMIN) { toast('⚠ 运营账号只读，不能撤回历史期'); return; }
   const p = _periods[idx];
@@ -4061,7 +4120,7 @@ function removePeriod(idx) {
   renderTrendInit();
   if (Cloud.available && !_cloudRestoring) {
     toast('正在同步撤回结果到工作台共享存储…');
-    Cloud.syncPeriods(_periods)
+    Cloud.deletePeriod(p.id)
       .then(() => toast('✓ 已撤回「' + p.label + '（' + p.date + '）」并同步到工作台共享存储'))
       .catch(e => { console.error('撤回同步失败', e); toast('⚠ 已在本机撤回，但云端同步失败：' + e.message); });
   } else {
