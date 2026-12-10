@@ -516,3 +516,83 @@ def ds_get():
         except Exception:
             _ds_meta = {}
     return _ds_meta
+
+
+# ==================== 页面共享快照（首屏秒开） ====================
+# 与数据源文件分开：key=page/<name>_snapshot.json，内容={fp, gz_b64, updated_at}。
+# 云端优先用现有 OSS/Supabase 数据源通道；无论云端是否可用都写一份本地盘，
+# 新浏览器 / 新同事第一次打开也能命中同一份快照，不必先在本机冷跑一遍。
+_PAGE_SNAP_DIR = os.path.join(DATA_DIR, 'page_snapshots')
+
+
+def _page_snap_key(name):
+    return 'page/%s_snapshot.json' % name
+
+
+def _page_snap_path(name):
+    return os.path.join(_PAGE_SNAP_DIR, '%s_snapshot.json' % name)
+
+
+def page_snapshot_put(name, fp, gz_bytes):
+    """写页面快照（gz 压缩后的 JSON bytes）。云端 + 本地双写，任一成功即 True。"""
+    obj = {
+        'fp': str(fp or ''),
+        'gz_b64': base64.b64encode(gz_bytes or b'').decode('ascii'),
+        'updated_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+    raw = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+    ok_cloud = False
+    if _backend() in ('oss', 'supabase'):
+        try:
+            ok_cloud = ds_file_upload(_page_snap_key(name), raw)
+        except Exception:
+            ok_cloud = False
+    ok_local = False
+    try:
+        os.makedirs(_PAGE_SNAP_DIR, exist_ok=True)
+        p = _page_snap_path(name)
+        tmp = p + '.tmp'
+        with open(tmp, 'wb') as f:
+            f.write(raw)
+        os.replace(tmp, p)
+        ok_local = True
+    except Exception:
+        ok_local = False
+    return ok_cloud or ok_local
+
+
+def page_snapshot_get(name):
+    """读页面快照；优先本地（快），云端较新则覆盖本地副本。返回 {fp, gz} 或 None。"""
+    rec = None
+    try:
+        with open(_page_snap_path(name), 'rb') as f:
+            rec = json.loads(f.read().decode('utf-8'))
+    except Exception:
+        rec = None
+    if _backend() in ('oss', 'supabase'):
+        try:
+            raw = ds_file_download(_page_snap_key(name))
+            if raw:
+                cloud_rec = json.loads(raw.decode('utf-8'))
+                if not rec or str(cloud_rec.get('updated_at') or '') >= str(rec.get('updated_at') or ''):
+                    rec = cloud_rec
+                    try:
+                        os.makedirs(_PAGE_SNAP_DIR, exist_ok=True)
+                        p = _page_snap_path(name)
+                        tmp = p + '.tmp'
+                        with open(tmp, 'wb') as f:
+                            f.write(raw)
+                        os.replace(tmp, p)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    if not rec:
+        return None
+    try:
+        gz = base64.b64decode(rec.get('gz_b64') or '')
+        if not gz:
+            return None
+        return {'fp': str(rec.get('fp') or ''), 'gz': gz}
+    except Exception:
+        return None

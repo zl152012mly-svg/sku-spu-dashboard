@@ -534,6 +534,72 @@ let currentViewGlobal = 'upload';   // 当前激活视图 (重算后按需刷新
 // 调 switchView('new-color')，若声明留在文件后部会触发 let TDZ ReferenceError，导致新色页空白。
 let ncDataLoaded = false;
 
+// ========== 首屏快照快通道（2026-12-10）==========
+// 服务端 report-data / new-color 已做 JSON 缓存，但首屏仍要传几 MB + 浏览器解析 + 大盘渲染。
+// 现在把上次完整响应连同轻量指纹存 IndexedDB：进入页面先拿 /na/api/snap-fp（只 stat 文件，
+// 不读正文），指纹一致就直接渲染快照；不一致才走原完整取数。任何异常都回退原链路。
+const NA_SNAP_DB = 'na_page_snapshot';
+const NA_SNAP_STORE = 'snap';
+function naSnapDb() {
+    return new Promise(function (resolve, reject) {
+        if (typeof indexedDB === 'undefined' || !indexedDB) { reject(new Error('no indexedDB')); return; }
+        let req;
+        try { req = indexedDB.open(NA_SNAP_DB, 1); } catch (e) { reject(e); return; }
+        req.onupgradeneeded = function () {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(NA_SNAP_STORE)) db.createObjectStore(NA_SNAP_STORE);
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error || new Error('idb open failed')); };
+    });
+}
+async function naSnapGet(key) {
+    try {
+        const db = await naSnapDb();
+        return await new Promise(function (resolve) {
+            try {
+                const rq = db.transaction(NA_SNAP_STORE, 'readonly').objectStore(NA_SNAP_STORE).get(key);
+                rq.onsuccess = function () { resolve(rq.result || null); };
+                rq.onerror = function () { resolve(null); };
+            } catch (e) { resolve(null); }
+        });
+    } catch (e) { return null; }
+}
+async function naSnapPut(key, rec) {
+    try {
+        const db = await naSnapDb();
+        await new Promise(function (resolve) {
+            try {
+                const tx = db.transaction(NA_SNAP_STORE, 'readwrite');
+                tx.objectStore(NA_SNAP_STORE).put(rec, key);
+                tx.oncomplete = function () { resolve(); };
+                tx.onerror = function () { resolve(); };
+            } catch (e) { resolve(); }
+        });
+    } catch (e) { /* 快照写失败只是失去秒开，不影响取数 */ }
+}
+async function naSnapFp() {
+    try {
+        const r = await fetch('/na/api/snap-fp');
+        if (!r.ok) return null;
+        const j = await r.json();
+        return (j && j.ok) ? j : null;
+    } catch (e) { return null; }
+}
+function naSnapBadge(text) {
+    let b = document.getElementById('naSnapBadge');
+    if (!b) {
+        b = document.createElement('div');
+        b.id = 'naSnapBadge';
+        b.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:9999;background:#0f172a;color:#fff;padding:9px 15px;border-radius:8px;font-size:12px;box-shadow:0 4px 16px rgba(0,0,0,.18);';
+        document.body.appendChild(b);
+    }
+    b.textContent = text;
+    b.style.display = 'block';
+    clearTimeout(b._t);
+    b._t = setTimeout(function () { b.style.display = 'none'; }, 5000);
+}
+
 // ========== 视图切换 ==========
 function switchView(view) {
     currentViewGlobal = view;
@@ -1383,6 +1449,16 @@ window.addEventListener('message', function(ev){
 // 按当前数据源重算: 复用 runProcess (处理完成回调里会按 currentViewGlobal 刷新本页)
 function recalcFromSources() { runProcess(); }
 // ========== 报告渲染 ==========
+function applyReportData(data) {
+    reportData = data;
+    dataLoaded = true;
+    renderRpSource();
+    renderReport();
+    buildFieldFilters();
+    // chips 填充后 .filters 高度变化, 重新测量
+    updateFilterBarHeight();
+}
+
 function loadReport() {
     const loadingEl = document.getElementById('reportLoading');
     if (!loadingEl) return;
@@ -1397,36 +1473,70 @@ function loadReport() {
         if (ctrl) { try { ctrl.abort(); } catch (e) {} }
     }, 45000);
     const finish = function () { clearTimeout(timer); loadReport._inFlight = false; };
+    const onError = function (err) {
+        finish();
+        const why = timedOut ? '请求超时（45 秒），服务器暂未响应' : '报告数据尚未生成';
+        let actionBtn = isAdmin
+            ? '<button class="btn btn-primary" onclick="switchView(\'upload\')">前往数据管理</button>'
+            : '<p style="font-size:13px;color:#aaa;">请联系管理员上传数据源并生成报告</p>';
+        document.getElementById('reportContent').innerHTML =
+            '<div style="text-align:center;padding:60px;color:#999;">' +
+            '<p style="font-size:16px;margin-bottom:16px;">' + why + '</p>' +
+            '<p style="font-size:13px;color:#aaa;margin-bottom:20px;">' + (isAdmin ? '请先在"数据管理"页面上传数据源并点击"处理并生成报告"' : '当前无可用报告') + '</p>' +
+            actionBtn +
+            '<button class="btn" onclick="location.reload()" style="margin-left:10px;">刷新页面重试</button>' +
+            '</div>';
+    };
 
-    fetch('/na/api/report-data', ctrl ? { signal: ctrl.signal } : {})
-        .then(r => {
-            if (!r.ok) throw new Error('数据不存在');
-            return r.json();
-        })
-        .then(data => {
-            finish();
-            reportData = data;
-            dataLoaded = true;
-            renderRpSource();
-            renderReport();
-            buildFieldFilters();
-            // chips 填充后 .filters 高度变化, 重新测量
-            updateFilterBarHeight();
-        })
-        .catch(err => {
-            finish();
-            const why = timedOut ? '请求超时（45 秒），服务器暂未响应' : '报告数据尚未生成';
-            let actionBtn = isAdmin
-                ? '<button class="btn btn-primary" onclick="switchView(\'upload\')">前往数据管理</button>'
-                : '<p style="font-size:13px;color:#aaa;">请联系管理员上传数据源并生成报告</p>';
-            document.getElementById('reportContent').innerHTML =
-                '<div style="text-align:center;padding:60px;color:#999;">' +
-                '<p style="font-size:16px;margin-bottom:16px;">' + why + '</p>' +
-                '<p style="font-size:13px;color:#aaa;margin-bottom:20px;">' + (isAdmin ? '请先在"数据管理"页面上传数据源并点击"处理并生成报告"' : '当前无可用报告') + '</p>' +
-                actionBtn +
-                '<button class="btn" onclick="location.reload()" style="margin-left:10px;">刷新页面重试</button>' +
-                '</div>';
-        });
+    (async function () {
+        let fpObj = null;
+        try {
+            fpObj = await naSnapFp();
+            const snap = await naSnapGet('report');
+            if (fpObj && snap && snap.fp === fpObj.report && snap.data) {
+                applyReportData(snap.data);
+                loadingEl.style.display = 'none';
+                finish();
+                naSnapBadge('✓ 新品报告已从本机快照秒开（' + String(snap.at || '') + '）');
+                return;
+            }
+        } catch (e) { console.warn('新品快照不可用，走完整取数', e); }
+
+        // 服务端共享快照：新浏览器/新同事首次打开也能命中，不必先本机冷跑一遍
+        try {
+            const sr = await fetch('/na/api/page-snap?kind=report', ctrl ? { signal: ctrl.signal } : {});
+            if (sr.ok) {
+                const sd = await sr.json();
+                if (sd && !sd.error) {
+                    finish();
+                    applyReportData(sd);
+                    naSnapPut('report', {
+                        fp: (sr.headers.get('ETag') || '').replace(/^"|"$/g, '') || (fpObj && fpObj.report) || '',
+                        data: sd,
+                        at: new Date().toLocaleString('zh-CN')
+                    });
+                    naSnapBadge('✓ 新品报告已从服务端共享快照秒开');
+                    return;
+                }
+            }
+        } catch (e) { console.warn('服务端新品快照不可用，走完整取数', e); }
+
+        fetch('/na/api/report-data', ctrl ? { signal: ctrl.signal } : {})
+            .then(r => {
+                if (!r.ok) throw new Error('数据不存在');
+                return r.json();
+            })
+            .then(data => {
+                finish();
+                applyReportData(data);
+                naSnapPut('report', {
+                    fp: (fpObj && fpObj.report) || '',
+                    data: data,
+                    at: new Date().toLocaleString('zh-CN')
+                });
+            })
+            .catch(onError);
+    })();
 }
 
 function renderReport() {
@@ -3142,6 +3252,26 @@ function toggleNcSource(a) {
     if (a) a.textContent = show ? '收起全部文件 ▴' : '展开查看全部文件 ▾';
 }
 
+function applyNewColorData(data) {
+    const loadingEl = document.getElementById('ncLoading');
+    const emptyEl = document.getElementById('ncEmpty');
+    const contentEl = document.getElementById('ncContent');
+    newColorData = data;
+    ncDataLoaded = true;
+    if (loadingEl) loadingEl.style.display = 'none';
+    if (!data.spu_rows || !data.spu_rows.length) {
+        emptyEl.style.display = 'block';
+        emptyEl.innerHTML = '<div style="font-size:16px;margin-bottom:16px;">未匹配到待上架新色</div><p style="font-size:13px;color:#aaa;">当前数据下没有需要跟进的新色</p>';
+        return;
+    }
+    contentEl.style.display = 'block';
+    buildNcIndex();
+    buildNcFilters();
+    renderNcPending(data.pending_colors || []);
+    renderNcSource();
+    renderNewColor();
+}
+
 function loadNewColor() {
     const loadingEl = document.getElementById('ncLoading');
     const emptyEl = document.getElementById('ncEmpty');
@@ -3163,26 +3293,50 @@ function loadNewColor() {
         return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     };
-    fetch('/na/api/new-color', ctrl ? { signal: ctrl.signal } : {})
-        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-        .then(data => {
-            finish();
-            newColorData = data;
-            ncDataLoaded = true;
-            if (loadingEl) loadingEl.style.display = 'none';
-            if (!data.spu_rows || !data.spu_rows.length) {
-                emptyEl.style.display = 'block';
-                emptyEl.innerHTML = '<div style="font-size:16px;margin-bottom:16px;">未匹配到待上架新色</div><p style="font-size:13px;color:#aaa;">当前数据下没有需要跟进的新色</p>';
+    (async function () {
+        let fpObj = null;
+        try {
+            fpObj = await naSnapFp();
+            const snap = await naSnapGet('new-color');
+            if (fpObj && snap && snap.fp === fpObj.nc && snap.data) {
+                applyNewColorData(snap.data);
+                finish();
+                naSnapBadge('✓ 新色数据已从本机快照秒开（' + String(snap.at || '') + '）');
                 return;
             }
-            contentEl.style.display = 'block';
-            buildNcIndex();
-            buildNcFilters();
-            renderNcPending(data.pending_colors || []);
-            renderNcSource();
-            renderNewColor();
-        })
-        .catch(err => {
+        } catch (e) { console.warn('新色快照不可用，走完整取数', e); }
+
+        // 服务端共享快照：新浏览器/新同事首次打开也能命中
+        try {
+            const sr = await fetch('/na/api/page-snap?kind=nc', ctrl ? { signal: ctrl.signal } : {});
+            if (sr.ok) {
+                const sd = await sr.json();
+                if (sd && !sd.error) {
+                    finish();
+                    applyNewColorData(sd);
+                    naSnapPut('new-color', {
+                        fp: (sr.headers.get('ETag') || '').replace(/^"|"$/g, '') || (fpObj && fpObj.nc) || '',
+                        data: sd,
+                        at: new Date().toLocaleString('zh-CN')
+                    });
+                    naSnapBadge('✓ 新色数据已从服务端共享快照秒开');
+                    return;
+                }
+            }
+        } catch (e) { console.warn('服务端新色快照不可用，走完整取数', e); }
+
+        fetch('/na/api/new-color', ctrl ? { signal: ctrl.signal } : {})
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(data => {
+                finish();
+                applyNewColorData(data);
+                naSnapPut('new-color', {
+                    fp: (fpObj && fpObj.nc) || '',
+                    data: data,
+                    at: new Date().toLocaleString('zh-CN')
+                });
+            })
+            .catch(err => {
             finish();
             if (loadingEl) loadingEl.style.display = 'none';
             emptyEl.style.display = 'block';
@@ -3192,7 +3346,8 @@ function loadNewColor() {
                 + '<p style="font-size:13px;color:#aaa;">' + why + '</p>'
                 + '<p style="font-size:13px;color:#aaa;">若尚未生成报告，请先在数据源管理上传数据并点击「处理并生成报告」</p>'
                 + '<button type="button" class="btn" onclick="loadNewColor()" style="margin-top:14px;padding:8px 18px;">重新加载</button>';
-        });
+            });
+    })();
 }
 
 // 运营/运营组: 默认取店铺规则计算值(数据字段 运营组/运营), 有新色备注编辑值则覆盖

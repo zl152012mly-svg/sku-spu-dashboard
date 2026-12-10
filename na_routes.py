@@ -23,7 +23,9 @@ na_routes.py —— 新品盘点（new-arrival）业务蓝图，统一挂载前�
 import os
 import sys
 import json
+import gzip
 import re
+import hashlib
 import datetime
 import io
 import traceback
@@ -33,6 +35,7 @@ from flask import (Blueprint, request, jsonify, send_file, Response,
                    redirect, url_for, render_template)
 
 import auth
+import storage
 import na_core
 from na_core import (cloud_store, sku_eval, process_script, report_script,
                      NA_DATA_DIR, NA_OUTPUT_DIR,
@@ -1393,6 +1396,80 @@ def _na_file_sig(path):
         return 'none'
 
 
+def _page_fps():
+    """首屏快照指纹：只 stat 几个小/大文件的元信息，绝不读大 JSON 正文。
+
+    指纹纳入：产出 JSON、异常确认、备货备注、款式表、数据源实时快照
+    （上传了但没重算时也要让快照作废）。
+    """
+    def _fp(*paths):
+        h = hashlib.md5()
+        for p in paths:
+            h.update(os.path.basename(str(p)).encode('utf-8'))
+            h.update(_na_file_sig(p).encode('utf-8'))
+        return h.hexdigest()
+
+    report_path = OUTPUT_DIR / "report_data.json"
+    nc_path = OUTPUT_DIR / "new_color_data.json"
+    style_path = BASE_DIR / "款式表_完整数据.json"
+    common = (SA_NOTE_FILE, STOCK_NOTE_FILE, style_path)
+
+    def _source_sig(used_key):
+        try:
+            snap = _sources_snapshot(used_key)
+            return hashlib.md5(json.dumps(snap, sort_keys=True, ensure_ascii=False)
+                               .encode('utf-8')).hexdigest()
+        except Exception:
+            return 'none'
+
+    return {
+        'report': _fp(report_path, *common) + _source_sig('na'),
+        'nc': _fp(nc_path, *common) + _source_sig('nc'),
+    }
+
+
+@bp.route('/api/snap-fp')
+@auth.role_required('sub')
+def api_snap_fp():
+    fps = _page_fps()
+    return jsonify({
+        'ok': True,
+        'report': fps['report'],
+        'nc': fps['nc'],
+        'at': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+    })
+
+
+@bp.route('/api/page-snap')
+@auth.role_required('sub')
+def api_page_snap():
+    """服务端预生成的共享页面快照（gzip 直出）：新浏览器首次打开也秒开。
+
+    kind=report / nc；指纹与 /api/snap-fp 完全一致，不匹配就地重建，
+    保证「上传未重算 / 改备注」不会把旧结果发给前端。
+    """
+    kind = (request.args.get('kind') or '').strip()
+    if kind not in ('report', 'nc'):
+        return jsonify({'error': 'kind must be report or nc'}), 400
+    fps = _page_fps()
+    fp = fps[kind]
+    rec = storage.page_snapshot_get('na_' + kind)
+    if not rec or rec.get('fp') != fp:
+        data = _report_payload() if kind == 'report' else _new_color_payload()
+        if data is None:
+            return jsonify({'error': '数据尚未生成'}), 404
+        raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        gz = gzip.compress(raw, compresslevel=6)
+        storage.page_snapshot_put('na_' + kind, fp, gz)
+        rec = {'fp': fp, 'gz': gz}
+    resp = Response(rec['gz'], mimetype='application/json')
+    resp.headers['Content-Encoding'] = 'gzip'
+    resp.headers['ETag'] = '"%s"' % fp
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers.add('Vary', 'Accept-Encoding')
+    return resp
+
+
 def _na_cache_key(data_path):
     return (str(data_path), _na_file_sig(data_path),
             _na_file_sig(SA_NOTE_FILE), _na_file_sig(STOCK_NOTE_FILE))
@@ -1420,11 +1497,8 @@ def _na_cached_json(data_path):
     return data, mtime_str
 
 
-@bp.route('/api/report-data')
-@auth.role_required('sub')
-def api_report_data():
-    """返回报告JSON数据, 供前端交互式渲染 (云端优先下载到本地再读)
-    附加 style_options: 款式表中所有运营组/运营选项, 供前端可编辑下拉框使用"""
+def _report_payload():
+    """构建新品报告完整 payload（路由与服务端共享快照共用同一口径）。"""
     report_data_path = OUTPUT_DIR / "report_data.json"
     if not report_data_path.exists():
         # 云端模式: 尝试从 Supabase 下载到本地
@@ -1433,7 +1507,7 @@ def api_report_data():
                 cloud_store.BUCKET_OUTPUTS, "report_data.json", report_data_path
             )
     if not report_data_path.exists():
-        return jsonify({'error': '报告数据不存在, 请先处理数据'}), 404
+        return None
 
     # 2026-12-10: 基础数据走缓存（json.load 只在文件/异常确认/备注变化时重跑）
     data, mtime_str = _na_cached_json(report_data_path)
@@ -1444,8 +1518,6 @@ def api_report_data():
     # 前端用两者对比, 数据源比快照新时黄字提醒「请重新处理」, 避免本次这种盲区。
     data['snapshot_file_mtime'] = mtime_str
     data['source_files'] = _sources_snapshot('na')
-
-    # 附加 style_options (款式表中的运营组/运营 distinct 集合)
     data['style_options'] = load_style_options()
 
     # 按已归档的 SKU 异常确认结果即时重算:
@@ -1455,7 +1527,17 @@ def api_report_data():
         data = sku_eval.apply_confirmations(data, load_sa_note())
     except Exception as e:
         print('[warn] SKU 异常确认重算失败, 回退原始报表: %s' % e)
+    return data
 
+
+@bp.route('/api/report-data')
+@auth.role_required('sub')
+def api_report_data():
+    """返回报告JSON数据, 供前端交互式渲染 (云端优先下载到本地再读)
+    附加 style_options: 款式表中所有运营组/运营选项, 供前端可编辑下拉框使用"""
+    data = _report_payload()
+    if data is None:
+        return jsonify({'error': '报告数据不存在, 请先处理数据'}), 404
     return jsonify(data)
 
 
@@ -1466,10 +1548,8 @@ def api_stock_note_get():
     return jsonify(load_stock_note())
 
 
-@bp.route('/api/new-color')
-@auth.role_required('sub')
-def api_new_color():
-    """返回新色跟进判定数据 (v4), 供前端渲染"""
+def _new_color_payload():
+    """构建新色跟进完整 payload（路由与服务端共享快照共用同一口径）。"""
     path = OUTPUT_DIR / "new_color_data.json"
     if not path.exists():
         if cloud_store.is_cloud():
@@ -1477,7 +1557,7 @@ def api_new_color():
                 cloud_store.BUCKET_OUTPUTS, "new_color_data.json", path
             )
     if not path.exists():
-        return jsonify({'error': '新色数据不存在, 请先处理数据'}), 404
+        return None
     # 2026-12-10: 基础数据走缓存（new_color_data.json 数 MB，json.load 是首屏慢的主因之一）
     data, mtime_str = _na_cached_json(path)
     # v8 (2026-11-12): 即使是很老的冻结快照(没有 generated_at), 也能从文件 mtime
@@ -1501,6 +1581,16 @@ def api_new_color():
     # 2026-10-27: 新色页新增三列 (SPU包裹情况/预计到仓时间/新色是否需要上架) 的
     # 新品报表侧数据; 每次请求现算, 保证与新品页最新数据一致(含SKU异常确认)
     data['na_spu_map'] = _build_na_spu_map()
+    return data
+
+
+@bp.route('/api/new-color')
+@auth.role_required('sub')
+def api_new_color():
+    """返回新色跟进判定数据 (v4), 供前端渲染"""
+    data = _new_color_payload()
+    if data is None:
+        return jsonify({'error': '新色数据不存在, 请先处理数据'}), 404
     return jsonify(data)
 
 

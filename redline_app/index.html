@@ -1334,6 +1334,15 @@ const Cloud = {
     }
     return all;
   },
+  /* 轻量期次清单：只读 periodmeta（几十字节/期），首屏不下载几 MB 的历史明细。 */
+  queryPeriodsMeta: async function () {
+    if (this.mode === 'rest') {
+      const arr = await this._fetch('/periods?meta=1', null, 20000);
+      if (!Array.isArray(arr)) throw new Error('期次清单格式异常' + (arr && arr.msg ? '：' + arr.msg : ''));
+      return arr;
+    }
+    return this.queryPeriods();
+  },
   /* 轻量清单：rest 模式打 /sources?meta=1（只回 src/store/file/gen/updated_at，几 KB），
      smartpage/none 回退到完整列表。前端据此判断哪些源本机缓存可用、哪些需联网。 */
   queryUploadsMeta: async function () {
@@ -1382,9 +1391,10 @@ const Cloud = {
     return rec ? Cloud._f(rec, 'data') : null;
   },
   // 压缩 JSON → base64 → 分块（返回字符串数组）
-  pack: function (obj) {
+  pack: function (obj, level) {
     const json = JSON.stringify(obj);
-    const bytes = pako.deflate(new TextEncoder().encode(json), { level: 9 });
+    // 快照含全部历史期、体量很大，用低压缩级别换首屏速度；上传数据源仍走默认 9 级
+    const bytes = pako.deflate(new TextEncoder().encode(json), { level: (level == null ? 9 : level) });
     let bin = '';
     const CH = 0x8000;
     for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
@@ -1409,7 +1419,7 @@ const Cloud = {
   _f: function (r, key) {
     // 字段名归一：smartpage 中文列名 <-> rest 蛇形；与存储后端无关
     if (this.mode === 'rest') {
-      const m = { src:'src', store:'store', file:'file', gen:'gen', chunk:'chunk', data:'data', updated_at:'updated_at', period:'period', date:'date', label:'label' };
+      const m = { src:'src', store:'store', file:'file', gen:'gen', chunk:'chunk', data:'data', updated_at:'updated_at', period:'period', id:'id', date:'date', label:'label', row_count:'row_count', b64_size:'b64_size' };
       return r[m[key]];
     }
     const cn = { src:'数据源', store:'店铺', file:'文件', gen:'期次', chunk:'分块', data:'数据', updated_at:'更新时间', period:'期次', date:'日期', label:'标签' };
@@ -1871,7 +1881,8 @@ function rlCalcSignature(meta) {
     }).sort();
     parts.push('priceFix=' + JSON.stringify(state.priceFix || {}));
     parts.push('periods=' + (_periods || []).map(function (p) {
-      return p.id + ':' + ((p.rows || []).length);
+      // 首屏只读期次 meta，明细延迟加载；rowCount 来自 meta，语义与旧 rows.length 一致
+      return p.id + ':' + (p.rowCount || ((p.rows || []).length));
     }).join(','));
     const s = parts.join('\n');
     let h = 5381;
@@ -1940,6 +1951,29 @@ async function rlSnapGet(fp) {
 function rlSnapValid(p, fp) {
   return !!(p && p.fp === fp && p.result && p.result.rows && p.result.rows.length
             && p.sources && Object.keys(p.sources).length);
+}
+/* 快照写入绝不挡首屏：结果一出来就撤遮罩，压缩/写 IndexedDB/共享上传全部后台做。
+   历史期恢复后快照体量显著变大，旧版同步 pako level9 + POST 曾把看板拖到 90 秒以上。
+   后台写前复核指纹，数据已变就放弃，避免旧结果覆盖新快照。 */
+let _rlSnapBusy = false;
+function scheduleSnapshotSave(fp, payload) {
+  if (!fp) return;
+  const run = async () => {
+    if (_rlSnapBusy) return;
+    _rlSnapBusy = true;
+    try {
+      const cur = await Cloud.queryStateFp();
+      if (cur && cur !== fp) return;
+      const b64 = Cloud.pack(payload, 1).join('');
+      await rlSnapPut({ fp: fp, b64: b64 });
+      if (RL_IS_ADMIN) {
+        try { await Cloud.saveSnapshot(fp, b64); } catch (e) { console.warn('共享快照后台写入失败', e); }
+      }
+    } catch (e) { console.warn('快照后台写入失败', e); }
+    finally { _rlSnapBusy = false; }
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => setTimeout(run, 0), { timeout: 1200 });
+  else setTimeout(run, 60);
 }
 async function rlReadSnapshot(fp) {
   if (!fp) return null;
@@ -2077,26 +2111,36 @@ async function cloudLoadAll() {
         });
       }
     }
-    // 4) 历史期：先用本机缓存瞬间渲染，再用云端刷新（≤4 期，体积小）
+    // 4) 历史期：首屏只读轻量 meta（几十字节/期）用于签名、期次标签和界面提示；
+    //    几 MB 的期次明细延迟到用户进入「趋势分析」时再拉（ensurePeriodRows）。
     try { const pc = JSON.parse(localStorage.getItem('redline_periods_cache') || 'null'); if (Array.isArray(pc) && pc.length) { _periods = pc; renderPeriodPanel(); } } catch (e) {}
-    setLoadingText('正在读取历史期次…');
-    const periods = await Cloud.queryPeriods();
-    const pg = {};
-    periods.forEach(r => { const k = Cloud._f(r, 'period') || 0; (pg[k] = pg[k] || []).push(r); });
-    const periodsArr = Object.keys(pg).map(k => {
-      const g = restoreGroupRecords(pg[k]);
-      const first = g.recs[0] || {};
-      return { id: Number(k), date: Cloud._f(first, 'date') || '', label: Cloud._f(first, 'label') || '',
-               pStart: Cloud._f(g.obj || {}, 'pStart') || Cloud._f(first, 'pStart') || '',
-               pEnd: Cloud._f(g.obj || {}, 'pEnd') || Cloud._f(first, 'pEnd') || '',
-               rows: (g.obj && g.obj.rows) || [] };
-    }).sort((a, b) => b.id - a.id);
-    if (periodsArr.length) {
+    setLoadingText('正在读取历史期次清单…');
+    let periodMetas = [];
+    try { periodMetas = await Cloud.queryPeriodsMeta(); }
+    catch (e) { console.warn('期次清单接口失败，回退完整期次', e); try { periodMetas = await Cloud.queryPeriods(); } catch (e2) {} }
+    if (periodMetas && periodMetas.length) {
+      const prev = {};
+      (_periods || []).forEach(p => { prev[p.id] = p; });
+      const periodsArr = periodMetas.map(r => {
+        const id = Number(Cloud._f(r, 'period') || Cloud._f(r, 'id') || 0);
+        const old = prev[id] || {};
+        const oldRows = (old.rows || []);
+        return {
+          id: id,
+          date: Cloud._f(r, 'date') || old.date || '',
+          label: Cloud._f(r, 'label') || old.label || '',
+          pStart: Cloud._f(r, 'pStart') || old.pStart || '',
+          pEnd: Cloud._f(r, 'pEnd') || old.pEnd || '',
+          rowCount: Number(Cloud._f(r, 'row_count') || 0) || oldRows.length || 0,
+          b64Size: Number(Cloud._f(r, 'b64_size') || 0),
+          rows: oldRows,
+          detailLoaded: oldRows.length > 0
+        };
+      }).sort((a, b) => b.id - a.id);
       _periods = periodsArr;
-      // 每期都是几万行结果，写 localStorage 必然超配额（旧版静默失败）；
-      // 整页快照已覆盖历史期，这里只在体积极小时留一份加速副本。
+      // 带明细的旧缓存只在体积极小时保留；meta-only 期次可安全缓存（每期几十字节）
       try {
-        const n = periodsArr.reduce(function (s, p) { return s + ((p.rows || []).length); }, 0);
+        const n = _periods.reduce(function (s, p) { return s + ((p.rows || []).length); }, 0);
         if (n <= 20000) localStorage.setItem('redline_periods_cache', JSON.stringify(_periods));
       } catch (e) {}
     } else if (!_periods.length) {
@@ -2135,28 +2179,19 @@ async function cloudLoadAll() {
       setLoadingText('正在计算红线价…');
       if (state.redLine.aoa.length && (state.mapping.rows.length || state.mapping.raw)) await doCalc();
     }
-    // 6) 写回整页快照：本机 IndexedDB 必写（下次关网页重进直接秒开）；
-    //    工作台共享快照仅 admin 写（换浏览器 / 其他账号首次打开同样秒开）。
+    // 6) 结果已就绪：先让调用方撤遮罩，快照压缩/写库/共享上传放后台。
+    //    旧版同步写快照（pako level9 + POST）把 90 秒遮罩挂在主线程上，
+    //    用户看到「正在保存本次结果快照…」却进不了看板。
     //    只要有一个数据源没恢复成功，就不写快照，避免把残缺状态固化下来。
     const allKeys = Object.keys(groups);
     const complete = allKeys.length > 0
       && Object.keys(restoredSources).length === allKeys.length
       && !!(state.result && state.result.rows && state.result.rows.length);
     if (fp && complete) {
-      try {
-        const payload = {
-          fp: fp, meta: meta || [], sources: restoredSources, srcUpdated: srcUpdated,
-          result: state.result, periods: _periods || [], priceFix: state.priceFix || {}
-        };
-        setLoadingText('正在保存本次结果快照…');
-        const b64 = Cloud.pack(payload).join('');
-        await rlSnapPut({ fp: fp, b64: b64 });
-        if (RL_IS_ADMIN) {
-          // 等写完再收遮罩：管理员关页面前若被中断，其他账号就仍要冷算一次
-          try { await Cloud.saveSnapshot(fp, b64); }
-          catch (e) { console.warn('共享快照写入失败（不影响本次结果）', e); }
-        }
-      } catch (e) { console.warn('快照写入失败（不影响本次结果）', e); }
+      scheduleSnapshotSave(fp, {
+        fp: fp, meta: meta || [], sources: restoredSources, srcUpdated: srcUpdated,
+        result: state.result, periods: _periods || [], priceFix: Object.assign({}, state.priceFix || {})
+      });
     } else if (fp && !complete) {
       console.warn('部分数据源未恢复成功，本次不生成快照，下次将重新校验');
     }
@@ -3489,7 +3524,7 @@ function render() {
   const { rows, summary, counts } = state.result;
   try { renderKpis(summary, counts); } catch (e) { console.error('renderKpis', e); }
   if (document.getElementById('module-dashboard')?.classList.contains('active') && getComputedStyle(document.getElementById('module-dashboard')).display !== 'none') {
-    try { renderCharts(counts, rows); } catch (e) { console.error('renderCharts', e); }
+    try { renderCharts(counts, rows); _chartsPending = false; } catch (e) { console.error('renderCharts', e); }
   } else { _chartsPending = true; }
   try { renderFilters(rows); } catch (e) { console.error('renderFilters', e); }
   try { renderTable(rows); } catch (e) { console.error('renderTable', e); }
@@ -4008,9 +4043,35 @@ function applyRoleRestrictions() {
     if (el) el.style.setProperty('display', 'none', 'important');
   });
 }
+/* 子页面按需渲染：结果没变就不重复重建万行表格 / 异常表 / 趋势筛选项。
+   旧版每次切页都 render()+renderAbnormal()+renderTrendInit()，切一下卡一下。 */
+let _activeModule = (document.querySelector('.nav-item.active, .rl-tab.active') || {}).dataset?.module || 'upload';
+const _rlModuleDirty = { dashboard: true, detail: true, abnormal: true, history: true };
+function markModulesDirty() { Object.keys(_rlModuleDirty).forEach(k => { _rlModuleDirty[k] = true; }); }
+function renderActiveModule(force) {
+  const m = _activeModule;
+  if (!(m in _rlModuleDirty) || !state.result) return;
+  if (!force && !_rlModuleDirty[m]) return;
+  try {
+    if (m === 'dashboard') render();
+    else if (m === 'detail') { renderFilters(state.result.rows); renderTable(); }
+    else if (m === 'abnormal') renderAbnormal();
+    else if (m === 'history') {
+      // 历史期明细按需加载；未拉到前保持脏标记，下次进入会重试
+      ensurePeriodRows().then(function (ok) {
+        if (!ok) { _rlModuleDirty[m] = true; return; }
+        renderTrendInit(); restoreTrendSession(); rlAlignTrendStickySoon();
+        _rlModuleDirty[m] = false;
+      });
+      return;
+    }
+    _rlModuleDirty[m] = false;
+  } catch (e) { console.error('renderActiveModule(' + m + ')', e); }
+}
 function switchModule(name) {
   // 运营（sub）只能看看板 / SKU明细 / 趋势分析 / 异常（只读），其余模块直接忽略
   if (!RL_IS_ADMIN && !RL_ALLOWED_MODULES[name]) return;
+  _activeModule = name;
   // 更新导航高亮
   // 侧栏与嵌入态顶部 Tab 用同一份高亮状态，避免两套导航显示不一致
   document.querySelectorAll('.nav-item, .rl-tab').forEach(el => el.classList.toggle('active', el.dataset.module === name));
@@ -4035,23 +4096,8 @@ function switchModule(name) {
     document.head.appendChild(style);
   } catch (e) { console.error('module-switch-style', e); }
   
-  if (name === 'dashboard' && state.result) {
-    render();
-    // 图表懒加载：进入看板时若图表尚未初始化（此前计算发生在 upload 模块），现在补渲染
-    if (_chartsPending && typeof echarts !== 'undefined') {
-      const { rows, counts } = state.result;
-      try { renderCharts(counts, rows); _chartsPending = false; } catch (e) { console.error('renderCharts(切换)', e); }
-    }
-  }
-  if (name === 'detail' && state.result) {
-    renderTable();
-  }
-  if (name === 'abnormal' && state.result) renderAbnormal();
-  if (name === 'history') {
-    renderTrendInit();          // 先刷周期/筛选项
-    restoreTrendSession();      // v7：默认恢复上次「计算趋势」的结果，直到再次点计算
-    rlAlignTrendStickySoon();   // v7：模块由隐藏变可见，按真实列宽重新校准固定列
-  }
+  // 只渲染当前子页，且结果没变时不重复渲染（图表懒加载仍由 render() 处理）
+  renderActiveModule();
 }
 
 /* ================= 多期历史管理（周期归档，最多30期） ================= */
@@ -4220,7 +4266,7 @@ function renderPeriodPanel() {
   if (!_periods.length) { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
   // v6：chip 只显示真实业务区间（10-31~11-16），上传日/条数移到 title 里备查
-  list.innerHTML = _periods.map((p, i) => `<span class="period-tag ${i === 0 ? 'active' : ''}" data-idx="${i}" title="归档于 ${rlDay(p.date)} · ${p.rows.length} 条">
+  list.innerHTML = _periods.map((p, i) => `<span class="period-tag ${i === 0 ? 'active' : ''}" data-idx="${i}" title="归档于 ${rlDay(p.date)} · ${(p.rows && p.rows.length) || p.rowCount || 0} 条">
     <span class="p-date">${periodRangeLabel(p)}</span>${RL_IS_ADMIN ? `<button type="button" class="p-del" data-idx="${i}" title="撤回该期：从本机与工作台共享存储删除，趋势对比中不再出现">✕</button>` : ''}
   </span>`).join('');
   list.querySelectorAll('.period-tag').forEach(tag => {
@@ -4330,6 +4376,59 @@ function bindUploadActions() {
       });
     });
   });
+}
+
+/* 历史期明细懒加载：首屏只读 meta，进入趋势分析时再把几 MB 的期次行拉下来。
+   同一会话只拉一次；失败时保留 meta-only 状态，下次再点会重试。 */
+let _periodRowsPromise = null;
+function periodNeedsRows() {
+  return (_periods || []).some(function (p) {
+    return !(p.rows && p.rows.length) && ((p.rowCount || 0) > 0 || (p.b64Size || 0) > 0);
+  });
+}
+async function ensurePeriodRows() {
+  if (!periodNeedsRows()) return true;
+  if (_periodRowsPromise) return _periodRowsPromise;
+  _periodRowsPromise = (async function () {
+    try {
+      const hint = $('trendSessionHint');
+      if (hint) hint.textContent = '正在读取历史期明细…';
+      const full = await Cloud.queryPeriods();
+      const groups = {};
+      (full || []).forEach(function (r) {
+        const k = Number(Cloud._f(r, 'period') || Cloud._f(r, 'id') || 0);
+        (groups[k] = groups[k] || []).push(r);
+      });
+      const byId = {};
+      Object.keys(groups).forEach(function (k) {
+        const g = restoreGroupRecords(groups[k]);
+        const first = g.recs[0] || {};
+        byId[Number(k)] = {
+          rows: (g.obj && g.obj.rows) || [],
+          pStart: Cloud._f(g.obj || {}, 'pStart') || Cloud._f(first, 'pStart') || '',
+          pEnd: Cloud._f(g.obj || {}, 'pEnd') || Cloud._f(first, 'pEnd') || ''
+        };
+      });
+      (_periods || []).forEach(function (p) {
+        const d = byId[p.id];
+        if (!d) return;
+        p.rows = d.rows;
+        p.pStart = d.pStart || p.pStart;
+        p.pEnd = d.pEnd || p.pEnd;
+        p.rowCount = d.rows.length;
+        p.detailLoaded = true;
+      });
+      window.__rlTrendInitSig = '';
+      renderPeriodPanel();
+      return true;
+    } catch (e) {
+      console.warn('历史期明细加载失败，趋势页将在下次进入时重试', e);
+      return false;
+    } finally {
+      _periodRowsPromise = null;
+    }
+  })();
+  return _periodRowsPromise;
 }
 
 /* ================= 异常模块渲染 ================= */
@@ -5035,12 +5134,13 @@ const NO_LISTING_SENTINEL = '无上架记录';
    保存的是完整展示矩阵（含各期数值），因此即使期间上传了新数据，页面仍显示上次分析，
    不会偷偷变成新数据；点「计算趋势」后按新数据重算并覆盖。 */
 const RL_TREND_SESSION_KEY = 'trend_session_v1';
+/* 趋势会话缓存在当前页面内复用：切页不再反复读 IndexedDB / 重绘宽表 */
 function rlTrendSessionGet() {
   try {
     return rlCalcDb().then(db => new Promise(resolve => {
       try {
         const r = db.transaction(RL_CALC_STORE, 'readonly').objectStore(RL_CALC_STORE).get(RL_TREND_SESSION_KEY);
-        r.onsuccess = () => { try { db.close(); } catch (e) {} resolve(r.result || null); };
+        r.onsuccess = () => { try { db.close(); } catch (e) {} window.__rlTrendSessCache = r.result || null; resolve(window.__rlTrendSessCache); };
         r.onerror = () => { try { db.close(); } catch (e) {} resolve(null); };
       } catch (e) { try { db.close(); } catch (e2) {} resolve(null); }
     })).catch(() => null);
@@ -5052,7 +5152,7 @@ function rlTrendSessionPut(sess) {
       try {
         const tx = db.transaction(RL_CALC_STORE, 'readwrite');
         tx.objectStore(RL_CALC_STORE).put(sess, RL_TREND_SESSION_KEY);
-        tx.oncomplete = () => { try { db.close(); } catch (e) {} resolve(true); };
+        tx.oncomplete = () => { try { db.close(); } catch (e) {} window.__rlTrendSessCache = sess; resolve(true); };
         tx.onerror = () => { try { db.close(); } catch (e) {} resolve(false); };
       } catch (e) { try { db.close(); } catch (e2) {} resolve(false); }
     })).catch(() => false);
@@ -5070,15 +5170,21 @@ async function restoreTrendSession() {
   if (_trendRestoring) return;
   _trendRestoring = true;
   try {
-    const sess = await rlTrendSessionGet();
+    const sess = window.__rlTrendSessCache || await rlTrendSessionGet();
     if (!sess || !sess.matrix || !sess.matrix.rows || !sess.ids || sess.ids.length < 2) { _trendRestoring = false; return; }
     // 每次进入都把筛选/周期/搜索恢复到上次「计算趋势」时的状态（未点计算的临时勾选不保留）
     _selectedPeriods = sess.ids.slice();
-    msSetSelected('msPeriodTrend', sess.ids.map(String));
+    const setSel = function (id, values) {
+      const cur = (typeof msGet === 'function') ? msGet(id) : null;
+      const want = (values || []).map(String);
+      if (cur && cur.length === want.length && cur.every((v, i) => v === want[i])) return;
+      msSetSelected(id, values);
+    };
+    setSel('msPeriodTrend', sess.ids.map(String));
     const f = sess.filters || {};
-    msSetSelected('msStoreTrend', f.store || []);
-    msSetSelected('msOpTrend', f.operator || []);
-    msSetSelected('msOgTrend', f.operatorGroup || []);
+    setSel('msStoreTrend', f.store || []);
+    setSel('msOpTrend', f.operator || []);
+    setSel('msOgTrend', f.operatorGroup || []);
     const qEl = $('fSearchTrend'); if (qEl) qEl.value = sess.search || '';
     clearTrendDirty();
     const key = 'saved:' + sess.at;
@@ -5144,8 +5250,15 @@ function renderTrendInit() {
     msSetSelected('msPeriodTrend', []);
     if (card) card.style.display = 'none';
     if (ddpTrendChart) ddpTrendChart.clear();
+    ((typeof window !== 'undefined') ? window : globalThis).__rlTrendInitSig = 'empty';
     return;
   }
+  // 切页时周期没变就不重算筛选项（旧版每次 flatMap 全部历史期，8 期数万行很卡）
+  const initSig = periods.map(p => p.id + ':' + ((p.rows || []).length)).join(',')
+    + '|' + ((state.result && state.result.rows && state.result.rows.length) || 0);
+  const sigHost = (typeof window !== 'undefined') ? window : globalThis;
+  if (sigHost.__rlTrendInitSig === initSig) return;
+  sigHost.__rlTrendInitSig = initSig;
   // 周期下拉为唯一选择入口：选几期就对比几期，选项只显示区间（无年份/前缀/条数）
   const periodOpts = periods.map(p => ({ value: String(p.id), label: trendPeriodLabel(p) }));
   msSetOptions('msPeriodTrend', periodOpts);
@@ -5457,13 +5570,10 @@ function renderDdpTrendChart(sel, totals) {
 
 /* ================= 更新 render 以支持新模块 ================= */
 function renderWithModules() {
-  render();
-  renderAbnormal();
-  renderTrendInit();   // 当前结果变化后，刷新虚拟「当前数据」期与筛选项
-  // 自动切换到有数据的模块（如果当前在upload模块且已有结果）
-  if (state.result && state.result.rows.length && document.querySelector('.nav-item.active, .rl-tab.active')?.dataset.module === 'upload') {
-    // 保持当前模块，不自动切换
-  }
+  // 结果变化时只把各子页标脏，真正渲染留给「用户点到那一页」，避免一次全量重画卡顿
+  markModulesDirty();
+  window.__rlTrendInitSig = '';
+  renderActiveModule(true);
 }
 
 /* ================= 启动 ================= */

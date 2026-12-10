@@ -34,6 +34,7 @@ from storage import (  # noqa: F401
     annot_get, annot_update,
     ds_update, ds_get,
     ds_file_upload, ds_file_download, ds_file_exists,
+    page_snapshot_get, page_snapshot_put,
     has_cloud, last_error,
     OBJ_RAW, OBJ_REF, OBJ_LX, OBJ_WM, OBJ_ADMIN, OBJ_TEMU, OBJ_TEMU_A, OBJ_TEMU_B, OBJ_OPS,
     MODE,
@@ -43,6 +44,7 @@ from storage import _backend, _use_supabase  # noqa: F401  供 routes 层 intros
 __all__ = [
     'annot_get', 'annot_update', 'ds_update', 'ds_get',
     'ds_file_upload', 'ds_file_download', 'ds_file_exists',
+    'page_snapshot_get', 'page_snapshot_put',
     'has_cloud', 'last_error',
     'OBJ_RAW', 'OBJ_REF', 'OBJ_LX', 'OBJ_WM', 'OBJ_ADMIN', 'OBJ_TEMU', 'OBJ_TEMU_A', 'OBJ_TEMU_B', 'OBJ_OPS',
     'MODE',

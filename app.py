@@ -1640,10 +1640,34 @@ def _state_body_cached(fp, ann_json):
     """按指纹缓存一次 JSON 序列化结果；只在 miss 时构建 payload。"""
     _, meta = current_ref()
     tm = _ensure_temu_meta()
+    # 服务端分页：首屏 payload 不再下发 6.8 万行明细，只带表头/统计/筛选选项。
+    # 明细由 /api/state-page 按页取，导出由 /api/state-export 服务端生成。
+    rows = STATE['rows'] or []
+    header = STATE['header'] or []
+    hi = {h: i for i, h in enumerate(header)}
+    filter_options = {}
+    for col in ('店铺', '包裹类型', 'SPU', '唯一SKU', '运营', '运营组'):
+        i = hi.get(col)
+        if i is None:
+            filter_options[col] = []
+            continue
+        filter_options[col] = sorted({str(r[i]) for r in rows if i < len(r) and str(r[i] or '') != ''})
+    ai, ni = hi.get('包裹类型'), hi.get('异常确认状态')
+    anom_all = 0
+    anom_pending = 0
+    if ai is not None and ni is not None:
+        for r in rows:
+            if ai < len(r) and str(r[ai]) == '异常':
+                anom_all += 1
+                if ni < len(r) and str(r[ni]) == '待确认':
+                    anom_pending += 1
     payload = {
         'ready': True,
         'header': STATE['header'],
-        'rows': STATE['rows'],
+        'rows': [],
+        'row_count': len(rows),
+        'filter_options': filter_options,
+        'anom_counts': {'all': anom_all, 'pending': anom_pending},
         'stats': STATE['stats'],
         'filename': STATE['filename'],
         'uploaded_at': STATE['uploaded_at'],
@@ -1678,6 +1702,89 @@ def state_body(fp, ann_json):
         return _state_body_cached(fp, ann_json)
 
 
+def _state_page_filter(body):
+    """服务端分页/导出的统一过滤口径，与前端旧的 ext.search 完全一致。
+    返回 [(原始行号, 行)]。原始行号回传前端，供异常确认按 key 定位。"""
+    rows = STATE['rows'] or []
+    header = STATE['header'] or []
+    hi = {h: i for i, h in enumerate(header)}
+    body = body or {}
+    f = body.get('filters') or {}
+    search = str(body.get('search') or '').strip().lower()
+    set_specs = (
+        ('stores', '店铺'), ('pkgs', '包裹类型'), ('spus', 'SPU'),
+        ('skus', '唯一SKU'), ('ops', '运营'), ('opgroups', '运营组'),
+    )
+    sets = []
+    for key, col in set_specs:
+        vals = f.get(key) or []
+        if vals and col in hi:
+            sets.append((hi[col], set(str(v) for v in vals)))
+    eq_specs = (('tag', '是否重复维护'), ('fahuo', '发货SKU'), ('anom', '异常确认状态'))
+    eqs = []
+    for key, col in eq_specs:
+        v = f.get(key)
+        if v and col in hi:
+            eqs.append((hi[col], str(v)))
+    out = []
+    for idx, r in enumerate(rows):
+        if any(str(r[i] if i < len(r) else '') not in vals for i, vals in sets):
+            continue
+        if any(str(r[i] if i < len(r) else '') != want for i, want in eqs):
+            continue
+        if search and not any(search in str(v).lower() for v in r):
+            continue
+        out.append((idx, r))
+    return out
+
+
+@app.route('/api/state-page', methods=['POST'])
+def api_state_page():
+    """DataTables serverSide 数据源：只返回当前页行，浏览器不再持有 6.8 万行。"""
+    if STATE['rows'] is None:
+        return jsonify({'draw': 1, 'recordsTotal': 0, 'recordsFiltered': 0, 'data': []})
+    b = request.get_json(force=True, silent=True) or {}
+    try:
+        draw = int(b.get('draw') or 1)
+        start = max(0, int(b.get('start') or 0))
+        length = min(500, max(1, int(b.get('length') or 50)))
+    except (TypeError, ValueError):
+        draw, start, length = 1, 0, 50
+    filtered = _state_page_filter(b)
+    order = b.get('order') or []
+    if order and isinstance(order[0], dict) and STATE['header']:
+        try:
+            ci = int(order[0].get('column') or 0)
+            if 0 <= ci < len(STATE['header']):
+                desc = str(order[0].get('dir') or '').lower() == 'desc'
+                filtered.sort(key=lambda t: str(t[1][ci] if ci < len(t[1]) else ''), reverse=desc)
+        except (TypeError, ValueError):
+            pass
+    page = filtered[start:start + length]
+    data = []
+    for orig_idx, row in page:
+        # 末尾追加原始行号（隐藏列），异常确认按此行取 rowIdKey，不依赖页内序号
+        data.append(list(row) + [orig_idx])
+    return jsonify({'draw': draw, 'recordsTotal': len(STATE['rows'] or []),
+                    'recordsFiltered': len(filtered), 'data': data})
+
+
+@app.route('/api/state-export', methods=['POST'])
+def api_state_export():
+    """按当前筛选/搜索导出全部行（服务端生成，浏览器不再保存全量 ROWS）。"""
+    if STATE['rows'] is None:
+        return jsonify({'ok': False, 'msg': '暂无数据'}), 400
+    b = request.get_json(force=True, silent=True) or {}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(STATE['header'] or [])
+    w.writerows((row for _, row in _state_page_filter(b)))
+    data = buf.getvalue().encode('utf-8-sig')
+    return send_file(io.BytesIO(data), as_attachment=True,
+                     download_name='SKU平台信息_清洗明细_筛选后.csv',
+                     mimetype='text/csv')
+
+
 @app.route('/api/state')
 def api_state():
     """返回看板所需数据：表头 + 全量行 + 统计。
@@ -1695,6 +1802,30 @@ def api_state():
                                   mimetype='application/json')
     resp.headers['ETag'] = etag
     resp.headers['Cache-Control'] = 'no-cache'
+    return resp
+
+
+@app.route('/api/state-snap')
+def api_state_snap():
+    """服务端预生成的整页快照（gzip 直出）：新浏览器首次打开也走快通道。
+
+    与 /api/state 共用 state_fingerprint()：数据/标注/数据源元信息任一变化即重建，
+    绝不把旧快照发给前端。浏览器只需一次请求 + 解压，省掉服务端每次 gzip 19MB 的 CPU。
+    """
+    if STATE['rows'] is None:
+        return jsonify({'ready': False}), 404
+    ann_json, fp = state_fingerprint()
+    rec = storage.page_snapshot_get('state')
+    if not rec or rec.get('fp') != fp:
+        body = state_body(fp, ann_json)
+        gz = gzip.compress(body, compresslevel=6)
+        storage.page_snapshot_put('state', fp, gz)
+        rec = {'fp': fp, 'gz': gz}
+    resp = app.response_class(rec['gz'], mimetype='application/json')
+    resp.headers['Content-Encoding'] = 'gzip'
+    resp.headers['ETag'] = '"%s"' % fp
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers.add('Vary', 'Accept-Encoding')
     return resp
 
 

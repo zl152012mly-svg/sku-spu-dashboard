@@ -113,6 +113,7 @@ def _period_meta_obj(o):
         'period': o.get('period') or 0,
         'date': o.get('date') or '',
         'label': o.get('label') or '',
+        'row_count': len(o.get('rows') or []),
         'b64_size': len(b64),
         'b64_md5': _b64_digest(b64),
     }
@@ -326,8 +327,8 @@ def list_periods(meta_only=False):
         metas = _batch_get(meta_keys)
         out = []
         for k, mk, m in zip(keys, meta_keys, metas):
-            if not m:
-                # 迁移前存量的期次没有 meta：回退读一次完整对象并补写（只慢这一次）
+            if not m or 'row_count' not in m:
+                # 存量期次没有 meta / 旧 meta 缺 row_count：回退读一次完整对象并补写（只慢这一次）
                 o = _get(k)
                 if not o:
                     continue
@@ -343,6 +344,7 @@ def list_periods(meta_only=False):
                 'date': m.get('date') or '',
                 'label': m.get('label') or '',
                 'chunk': 0,
+                'row_count': int(m.get('row_count') or 0),
                 'b64_size': int(m.get('b64_size') or 0),
                 'b64_md5': m.get('b64_md5') or '',
             })

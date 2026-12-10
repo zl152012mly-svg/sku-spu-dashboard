@@ -2,6 +2,7 @@
 'use strict';
 
 let HEADER = [], ROWS = [], STATS = null, MISSING_ROWS = [];
+let FILTER_OPTIONS = {}, ANOM_COUNTS = { all: 0, pending: 0 };
 let ANNOTS = {};              // id_key -> {status,note,version}，来自 /api/state.annotations
 let REF = null, RAW = null, REF_STALE = false, HAS_RAW = false, SHARED_STORAGE = false;   // 数据源状态
 let LX = null, WM = null, TEMU = null, OPS = null;     // 可选数据源：领星清单 / walmart 报表 / Temu 报表 / 产品运营表
@@ -108,19 +109,44 @@ function exportCsv(rows, name) {
   URL.revokeObjectURL(a.href);
 }
 
-/** 导出「当前筛选结果」（跟随 SPU/唯一SKU/店铺/包裹类型/下拉 等全部筛选条件） */
-function exportFiltered() {
-  if (!TABLE) { alert('表格尚未就绪'); return; }
-  // search:'applied' = 应用了自定义过滤后的行（含筛选 + 表格内搜索）
-  const rows = TABLE.rows({ search: 'applied' }).data().toArray();
-  const total = ROWS.length;
-  exportCsv(rows, 'SKU平台信息_清洗明细_筛选后' + rows.length + '行');
+function pageFilterBody(useFilters, searchText) {
+  const body = { search: searchText || '', filters: {} };
+  if (useFilters) {
+    body.filters = {
+      stores: Array.from(F.stores), pkgs: Array.from(F.pkgs),
+      spus: Array.from(F.spus), skus: Array.from(F.skus),
+      ops: Array.from(F.ops), opgroups: Array.from(F.opgroups),
+      tag: F.tag, fahuo: F.fahuo, anom: F.anom
+    };
+  }
+  return body;
+}
+/** 服务端导出：全部 / 当前筛选结果，浏览器不再持有 6.8 万行 */
+async function exportStateCsv(useFilters) {
+  const search = useFilters && TABLE ? ($('#tbl_filter', TABLE.table().container())?.value || '') : '';
+  const body = pageFilterBody(useFilters, search);
   const tip = $$('#dl-tip');
-  if (tip) {
-    tip.textContent = `已导出 ${rows.length} 行筛选结果（全部 ${total} 行）`;
-    setTimeout(() => { tip.textContent = ''; }, 5000);
+  if (tip) tip.textContent = '正在服务端生成 CSV…';
+  try {
+    const r = await apiCall('/api/state-export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), timeoutMs: 120000
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'SKU平台信息_清洗明细_' + (useFilters ? '筛选后' : '全部') + '_' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (tip) { tip.textContent = '已生成 CSV，请查看浏览器下载'; setTimeout(() => { tip.textContent = ''; }, 5000); }
+  } catch (e) {
+    if (tip) { tip.textContent = '导出失败：' + (e && e.message || e); setTimeout(() => { tip.textContent = ''; }, 6000); }
   }
 }
+function exportFiltered() { return exportStateCsv(true); }
 
 /* ---------- 计算进度遮罩 ---------- */
 let PG_TIMER = null;
@@ -288,7 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const gr = $$('#btn-guide-rebuild');
   if (gr) gr.onclick = () => { rebuild($$('#guide-msg')); };
   // 明细导出：全部 / 按当前筛选结果
-  $$('#btn-dl-all').onclick = () => exportCsv(ROWS, 'SKU平台信息_清洗明细_全部');
+  $$('#btn-dl-all').onclick = () => exportStateCsv(false);
   $$('#btn-dl-filtered').onclick = exportFiltered;
   // 登录框回车提交
   const lp = $$('#login-pwd');
@@ -297,20 +323,8 @@ document.addEventListener('DOMContentLoaded', () => {
   $$('#f-tag').onchange = e => { F.tag = e.target.value; if (TABLE) TABLE.draw(); };
   $$('#f-fahuo').onchange = e => { F.fahuo = e.target.value; if (TABLE) TABLE.draw(); };
   $$('#f-anom').onchange = e => { F.anom = e.target.value; if (TABLE) TABLE.draw(); };
-  // 看板数据过滤（多选 + 下拉）：这里 $ 是 jQuery（DataTables 依赖）
-  $.fn.dataTable.ext.search.push(function (settings, rowArr) {
-    if (settings.nTable.id !== 'tbl') return true;
-    if (F.stores.size && !F.stores.has(rowArr[COL['店铺']])) return false;
-    if (F.pkgs.size && !F.pkgs.has(rowArr[COL['包裹类型']])) return false;
-    if (F.spus.size && !F.spus.has(rowArr[COL['SPU']])) return false;
-    if (F.skus.size && !F.skus.has(rowArr[COL['唯一SKU']])) return false;
-    if (F.ops.size && !F.ops.has(rowArr[COL['运营']])) return false;
-    if (F.opgroups.size && !F.opgroups.has(rowArr[COL['运营组']])) return false;
-    if (F.tag && rowArr[COL['是否重复维护']] !== F.tag) return false;
-    if (F.fahuo && rowArr[COL['发货SKU']] !== F.fahuo) return false;
-    if (F.anom && rowArr[COL['异常确认状态']] !== F.anom) return false;
-    return true;
-  });
+  // 明细表改 serverSide：筛选/搜索/分页全部由 /api/state-page 在服务端按同一口径执行，
+  // 浏览器不再持有全量行（旧 ext.search 已移除，避免双份过滤）。
 
   // 缺失平台信息异常面板过滤（SKU / SPU / 来源）
   $.fn.dataTable.ext.search.push(function (settings, data, dataIndex) {
@@ -504,11 +518,85 @@ function rebuild(msgEl) {
     });
 }
 
+/* ---------- 首屏快照快通道（2026-12-10）----------
+   /api/state 明细约 19MB，服务端 gzip/ETag/结果缓存都已做，剩下的耗时在浏览器：
+   下载 → JSON.parse → 6.8 万行 DataTables 初始化。
+   现在把上次完整响应连同 ETag 存 IndexedDB（不受 localStorage 5MB 限制）：
+   下次进入先用快照瞬间渲染，再用 If-None-Match 条件请求校验；
+   304 = 数据没变直接完成，200 = 换新版并重渲染。任何一步失败都回退原链路。 */
+const SNAP_DB = 'sku_spu_page_snapshot';
+const SNAP_STORE = 'snap';
+function snapDb() {
+  return new Promise(function (resolve, reject) {
+    if (typeof indexedDB === 'undefined' || !indexedDB) { reject(new Error('no indexedDB')); return; }
+    let req;
+    try { req = indexedDB.open(SNAP_DB, 1); } catch (e) { reject(e); return; }
+    req.onupgradeneeded = function () {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SNAP_STORE)) db.createObjectStore(SNAP_STORE);
+    };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error || new Error('idb open failed')); };
+  });
+}
+async function snapGet(key) {
+  try {
+    const db = await snapDb();
+    return await new Promise(function (resolve) {
+      try {
+        const rq = db.transaction(SNAP_STORE, 'readonly').objectStore(SNAP_STORE).get(key);
+        rq.onsuccess = function () { resolve(rq.result || null); };
+        rq.onerror = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  } catch (e) { return null; }
+}
+async function snapPut(key, rec) {
+  try {
+    const db = await snapDb();
+    await new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(SNAP_STORE, 'readwrite');
+        tx.objectStore(SNAP_STORE).put(rec, key);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch (e) { resolve(); }
+    });
+  } catch (e) { /* IndexedDB 不可用只是失去秒开，不影响正确性 */ }
+}
+
+/** 把 /api/state 的 payload 装进全局变量并渲染（快照与全量共用同一出口） */
+function applyStatePayload(d, msgEl, doneNote, fromSnap) {
+  HEADER = d.header || []; ROWS = d.rows || []; STATS = d.stats || {};
+  ANNOTS = d.annotations || {};
+  FILTER_OPTIONS = d.filter_options || {};
+  ANOM_COUNTS = d.anom_counts || { all: 0, pending: 0 };
+  MISSING_ROWS = (d.stats && d.stats.missing_platform_rows) || [];
+  REF_STALE = !!d.ref_stale;
+  COL = {}; HEADER.forEach((h, i) => COL[h] = i);
+  renderDashboard(d);
+  if (msgEl) {
+    msgEl.className = 'msg';
+    if (fromSnap) {
+      msgEl.style.color = '#b45309';
+      msgEl.innerHTML = '✓ 已从本机快照秒开（' + escHtml(d.uploaded_at || '—') +
+        '），正在校验最新数据…';
+    } else {
+      msgEl.style.color = '#16a34a';
+      msgEl.innerHTML = '✓ 计算完成，共 ' + ((d.stats && d.stats.total) || 0) + ' 行' +
+        (doneNote ? '（' + escHtml(doneNote) + '）' : '');
+    }
+  }
+}
+
 /** 载入看板数据（17MB JSON，较慢，用进度遮罩给出反馈）
  *  msgEl: 可选，用于显示完成/失败提示的元素
  *  doneNote: 可选，完成时追加的说明文字 */
-function loadState(msgEl, doneNote) {
+async function loadState(msgEl, doneNote) {
+  if (loadState._inFlight) return;
+  loadState._inFlight = true;
   let guard = null;
+  const clearGuard = () => { if (guard) { clearTimeout(guard); guard = null; } };
   showProgress('正在载入看板…', false);   // 不轮询后端进度（见 showProgress 注释）
   setProgress(60, '正在下载明细数据…');
   // 整链看门狗：fetch 有超时了，但 r.text() 解析 / 大 JSON 反序列化仍可能挂住，
@@ -520,45 +608,98 @@ function loadState(msgEl, doneNote) {
       msgEl.textContent = '✗ 明细数据加载超时，请点遮罩里的「重新载入」重试';
     }
   }, 70000);
-  apiCall('/api/state', { timeoutMs: 60000 })
-    .then(safeJson)
-    .then(({ ok, d }) => {
-      clearTimeout(guard); guard = null;
-      if (!ok || !d || !d.ready) {
-        showProgressFailure((d && d.msg) || '服务器没有返回可用的看板数据');
-        if (msgEl) {
-          msgEl.className = 'msg err';
-          msgEl.textContent = '✗ 数据载入失败，请重试或刷新页面';
+  try {
+    // ① 快照快通道：先渲染本机上次结果，再条件校验（304 零传输直接完成）
+    const snap = await snapGet('state');
+    if (snap && snap.etag && snap.payload && snap.payload.ready) {
+      setProgress(70, '快照已恢复，正在校验最新…');
+      applyStatePayload(snap.payload, msgEl, doneNote, true);
+      try {
+        const vr = await apiCall('/api/state', {
+          headers: { 'If-None-Match': snap.etag }, timeoutMs: 15000
+        });
+        if (vr.status === 304) {
+          clearGuard(); setProgress(100, '完成'); setTimeout(hideProgress, 200);
+          if (msgEl) {
+            msgEl.className = 'msg'; msgEl.style.color = '#16a34a';
+            msgEl.innerHTML = '✓ 已载入最新数据，共 ' +
+              (((snap.payload.stats || {}).total) || 0) + ' 行';
+          }
+          loadState._inFlight = false;
+          return;
         }
-        showUploadPanel();
+        if (vr.ok) {
+          const v = await safeJson(vr);
+          if (v.ok && v.d && v.d.ready) {
+            clearGuard(); applyStatePayload(v.d, msgEl, doneNote, false);
+            snapPut('state', { etag: vr.headers.get('ETag') || snap.etag,
+                               payload: v.d, at: Date.now() });
+            setProgress(100, '完成'); setTimeout(hideProgress, 200);
+            loadState._inFlight = false;
+            return;
+          }
+        }
+      } catch (e) {
+        // 校验失败时不重下 19MB：保留快照并明确告知「未校验到最新」，用户可手动重算
+        console.warn('快照校验失败，沿用本机快照', e);
+        clearGuard(); setProgress(100, '完成'); setTimeout(hideProgress, 200);
+        if (msgEl) {
+          msgEl.className = 'msg'; msgEl.style.color = '#b45309';
+          msgEl.textContent = '✓ 当前显示本机快照；最新数据校验失败，请点「按当前数据源重算」';
+        }
+        loadState._inFlight = false;
         return;
       }
-      setProgress(85, '渲染看板…');
-      HEADER = d.header; ROWS = d.rows; STATS = d.stats;
-      ANNOTS = d.annotations || {};   // 行级冲突检测：id_key -> {status,note,version}
-      MISSING_ROWS = (d.stats && d.stats.missing_platform_rows) || [];
-      REF_STALE = !!d.ref_stale;
-      COL = {}; HEADER.forEach((h, i) => COL[h] = i);
-      renderDashboard(d);
-      setProgress(100, '完成');
-      setTimeout(hideProgress, 350);
-      if (msgEl) {
-        msgEl.className = 'msg';
-        msgEl.style.color = '#16a34a';
-        msgEl.innerHTML = '✓ 计算完成，共 ' + (d.stats && d.stats.total || 0) + ' 行' +
-          (doneNote ? '（' + escHtml(doneNote) + '）' : '');
+    }
+
+    // ② 本机无快照：先试服务端共享快照（新浏览器 / 新同事首次打开也走快通道）
+    try {
+      const sr = await apiCall('/api/state-snap', { timeoutMs: 60000 });
+      if (sr.ok) {
+        const s = await safeJson(sr);
+        if (s.ok && s.d && s.d.ready) {
+          clearGuard();
+          applyStatePayload(s.d, msgEl, doneNote, false);
+          const et = sr.headers.get('ETag') || '';
+          if (et) snapPut('state', { etag: et, payload: s.d, at: Date.now() });
+          setProgress(100, '完成'); setTimeout(hideProgress, 200);
+          loadState._inFlight = false;
+          return;
+        }
       }
-    })
-    .catch(err => {
-      clearTimeout(guard); guard = null;
-      console.error('loadState', err);
-      showProgressFailure('数据载入失败：' + ((err && err.message) || err));
+    } catch (e) { console.warn('服务端共享快照不可用，回退完整取数', e); }
+
+    // ③ 服务端快照也不可用：原完整链路
+    const r = await apiCall('/api/state', { timeoutMs: 60000 });
+    const { ok, d } = await safeJson(r);
+    clearGuard();
+    if (!ok || !d || !d.ready) {
+      showProgressFailure((d && d.msg) || '服务器没有返回可用的看板数据');
       if (msgEl) {
         msgEl.className = 'msg err';
-        msgEl.textContent = '✗ 数据载入失败：' + ((err && err.message) || err);
+        msgEl.textContent = '✗ 数据载入失败，请重试或刷新页面';
       }
       showUploadPanel();
-    });
+      loadState._inFlight = false;
+      return;
+    }
+    setProgress(85, '渲染看板…');
+    applyStatePayload(d, msgEl, doneNote, false);
+    snapPut('state', { etag: r.headers.get('ETag') || '', payload: d, at: Date.now() });
+    setProgress(100, '完成');
+    setTimeout(hideProgress, 350);
+    loadState._inFlight = false;
+  } catch (err) {
+    clearGuard();
+    console.error('loadState', err);
+    showProgressFailure('数据载入失败：' + ((err && err.message) || err));
+    if (msgEl) {
+      msgEl.className = 'msg err';
+      msgEl.textContent = '✗ 数据载入失败：' + ((err && err.message) || err);
+    }
+    showUploadPanel();
+    loadState._inFlight = false;
+  }
 }
 
 /* ---------- 视图切换 ---------- */
@@ -683,7 +824,7 @@ function renderDashboard(d) {
 /* ---------- 卡片 ---------- */
 function renderCards() {
   const s = STATS, pd = s.pkg_dist || {};
-  const pend = ROWS.filter(r => r[COL['包裹类型']] === '异常' && r[COL['异常确认状态']] === '待确认').length;
+  const pend = ANOM_COUNTS.pending || 0;
   const cards = [
     { k: '总行数', v: s.total },
     { k: '原始行数', v: s.original },
@@ -783,7 +924,13 @@ function bindMissingPanel() {
 }
 
 /* ---------- 筛选控件 ---------- */
-function uniq(idx) { return [...new Set(ROWS.map(r => r[idx]))].filter(v => v !== ''); }
+// 服务端分页后，筛选选项由 /api/state 的 filter_options 预计算下发；
+// 老快照没有该字段时回退本机 ROWS，保证升级过渡期不空。
+function uniq(idx) {
+  const name = HEADER[idx];
+  if (FILTER_OPTIONS[name]) return FILTER_OPTIONS[name].slice();
+  return [...new Set(ROWS.map(r => r[idx]))].filter(v => v !== '');
+}
 
 function buildFilters() {
   // 店铺
@@ -1005,11 +1152,36 @@ function initTable() {
     return { data: i, title: h };
   });
 
+  // 末尾隐藏列携带原始行号，异常确认按它定位（服务端分页后页内 index 不再等于全量 index）
+  cols.push({ data: HEADER.length, visible: false, searchable: false, orderable: false });
+
   TABLE = $('#tbl').DataTable({
-    data: ROWS,
     columns: cols,
+    serverSide: true,          // 筛选/排序/分页全部在服务端，浏览器只持有当前页
+    processing: true,
+    ajax: function (req, callback) {
+      const body = {
+        draw: req.draw, start: req.start, length: req.length,
+        search: (req.search && req.search.value) || '',
+        order: req.order || [],
+        filters: {
+          stores: Array.from(F.stores), pkgs: Array.from(F.pkgs),
+          spus: Array.from(F.spus), skus: Array.from(F.skus),
+          ops: Array.from(F.ops), opgroups: Array.from(F.opgroups),
+          tag: F.tag, fahuo: F.fahuo, anom: F.anom
+        }
+      };
+      apiCall('/api/state-page', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), timeoutMs: 30000
+      }).then(safeJson).then(function (res) {
+        callback(res.ok && res.d ? res.d
+          : { draw: req.draw, recordsTotal: 0, recordsFiltered: 0, data: [] });
+      }).catch(function () {
+        callback({ draw: req.draw, recordsTotal: 0, recordsFiltered: 0, data: [] });
+      });
+    },
     scrollX: true,
-    deferRender: true,
     pageLength: 50,
     lengthMenu: [25, 50, 100, 200, 500],
     order: [],
@@ -1029,22 +1201,17 @@ function initTable() {
 
   // 异常确认状态（下拉）
   $('#tbl tbody').on('change', '.anom-select', function () {
-    const tr = $(this).closest('tr');
-    const idx = TABLE.row(tr).index();
-    const val = this.value;
-    ROWS[idx][COL['异常确认状态']] = val;
-    saveAnomaly(idx, val, ROWS[idx][COL['异常确认备注']]);
-    updateAnomCount();
+    const row = TABLE.row($(this).closest('tr')).data();
+    if (!row) return;
+    saveAnomaly(row, this.value, row[COL['异常确认备注']]);
     if (F.anom) TABLE.draw();
   });
   // 异常确认备注（输入，防抖）
   $('#tbl tbody').on('input', '.anom-note', function () {
-    const tr = $(this).closest('tr');
-    const idx = TABLE.row(tr).index();
-    const val = this.value;
-    ROWS[idx][COL['异常确认备注']] = val;
+    const row = TABLE.row($(this).closest('tr')).data();
+    if (!row) return;
     clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => saveAnomaly(idx, ROWS[idx][COL['异常确认状态']], val), 600);
+    noteTimer = setTimeout(() => saveAnomaly(row, row[COL['异常确认状态']], this.value), 600);
   });
 }
 
@@ -1070,8 +1237,7 @@ function renderAnot(data, type, row) {
   return `<input class="anom-note" type="text" value="${escAttr(data || '')}" placeholder="核查结论">`;
 }
 
-function saveAnomaly(idx, status, note) {
-  const row = ROWS[idx];
+function saveAnomaly(row, status, note) {
   if (!row) return;
   const idKey = rowIdKey(row);
   const cur = ANNOTS[idKey] || {};
@@ -1085,7 +1251,13 @@ function saveAnomaly(idx, status, note) {
   .then(({ ok, d }) => {
     if (ok && d && d.ok) {
       // 记录服务端返回的新版本号，供下次冲突检测
+      const prevStatus = (ANNOTS[idKey] || {}).status;
       ANNOTS[idKey] = { status: status, note: note, version: d.version };
+      if (prevStatus !== status) {
+        if (prevStatus === '待确认') ANOM_COUNTS.pending = Math.max(0, ANOM_COUNTS.pending - 1);
+        if (status === '待确认') ANOM_COUNTS.pending++;
+        updateAnomCount();
+      }
       return;
     }
     // 409 或其他失败：他人已改，提示刷新
@@ -1099,7 +1271,7 @@ function saveAnomaly(idx, status, note) {
 }
 
 function updateAnomCount() {
-  const all = ROWS.filter(r => r[COL['包裹类型']] === '异常').length;
-  const pend = ROWS.filter(r => r[COL['包裹类型']] === '异常' && r[COL['异常确认状态']] === '待确认').length;
+  const all = ANOM_COUNTS.all || 0;
+  const pend = ANOM_COUNTS.pending || 0;
   $$('#anom-count').textContent = all ? `异常共 ${all} 条：待确认 ${pend} / 已确认 ${all - pend}` : '';
 }

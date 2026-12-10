@@ -686,6 +686,117 @@ else
   bad "未找到 static/app.js 或 templates/na_index.html"
 fi
 
+say "4.37 三模块首屏快照秒开自查（2026-12-10 P1）"
+if [ -f "$APP/static/app.js" ] && [ -f "$APP/templates/na_index.html" ]; then
+  S1=$(count_in "$APP/static/app.js" "const SNAP_DB = 'sku_spu_page_snapshot'")
+  S2=$(count_in "$APP/static/app.js" "snapGet('state')")
+  S3=$(count_in "$APP/static/app.js" "'If-None-Match': snap.etag")
+  S4=$(count_in "$APP/templates/na_index.html" "const NA_SNAP_DB = 'na_page_snapshot'")
+  S5=$(count_in "$APP/templates/na_index.html" "naSnapGet('report')")
+  S6=$(count_in "$APP/templates/na_index.html" "naSnapGet('new-color')")
+  S7=$(count_in "$APP/na_routes.py" "def api_snap_fp():")
+  [ "$S1" -ge 1 ] && ok "清洗看板 IndexedDB 快照库已就位" || bad "清洗快照库缺失"
+  [ "$S2" -ge 1 ] && ok "清洗看板先恢复快照再渲染" || bad "清洗快照恢复未接线"
+  [ "$S3" -ge 1 ] && ok "清洗看板用 ETag 条件校验(304秒开)" || bad "ETag 条件校验缺失"
+  [ "$S4" -ge 1 ] && ok "新品/新色 IndexedDB 快照库已就位" || bad "NA 快照库缺失"
+  [ "$S5" -ge 1 ] && ok "新品报告快照命中通道存在" || bad "新品快照通道缺失"
+  [ "$S6" -ge 1 ] && ok "新色跟进快照命中通道存在" || bad "新色快照通道缺失"
+  [ "$S7" -ge 1 ] && ok "轻量指纹接口已提供" || bad "snap-fp 接口缺失"
+  echo "  提示: 首次进入仍会完整取数一次并写入本机快照；之后指纹一致即秒开。"
+  echo "        重算/上传/改备注会换指纹，快照自动作废，不会展示过期数据。"
+else
+  bad "4.37 自查跳过：app.js 或 na_index.html 缺失"
+fi
+
+say "4.38 红线价首屏/切页性能自查（2026-12-10 P1）"
+_RL="$APP/redline_app/index.html"
+if [ -f "$_RL" ]; then
+  T1=$(count_in "$_RL" 'function scheduleSnapshotSave(fp, payload)')
+  T2=$(count_in "$_RL" "Cloud.pack(payload, 1).join('')")
+  T3=$(count_in "$_RL" "setLoadingText('正在保存本次结果快照…')")
+  T4=$(count_in "$_RL" 'function renderActiveModule(force)')
+  T5=$(count_in "$_RL" 'renderActiveModule();')
+  T6=$(count_in "$_RL" 'window.__rlTrendInitSig')
+  T7=$(count_in "$_RL" 'function msSetSelectedQuiet(id, values)')
+  [ "$T1" -ge 1 ] && ok "快照后台写入函数存在" || bad "后台快照写入缺失"
+  [ "$T2" -ge 1 ] && ok "快照低级别压缩已启用" || bad "仍用 level9 同步压缩"
+  [ "$T3" -eq 0 ] && ok "遮罩不再等待快照写入" || bad "同步快照仍挡首屏"
+  [ "$T4" -ge 1 ] && ok "子页按需渲染函数存在" || bad "renderActiveModule 缺失"
+  [ "$T5" -ge 1 ] && ok "切换子页只渲染当前页" || bad "切页仍全量渲染"
+  [ "$T6" -ge 1 ] && ok "趋势筛选项缓存存在" || bad "趋势缓存缺失"
+  [ "$T7" -ge 1 ] && ok "趋势筛选避免无谓重绘" || bad "quiet 更新缺失"
+  echo "  提示: 结果算完立即撤遮罩，快照压缩/写库/共享上传转后台；切页只渲染目标模块。"
+  echo "        首次冷加载仍取决于数据量，但不再被 level9 压缩 + POST 拖住看板出现。"
+else
+  bad "4.38 自查跳过：未找到 redline_app/index.html"
+fi
+
+say "4.39 服务端共享页面快照自查（2026-12-10 P1）"
+if [ -f "$APP/storage.py" ] && [ -f "$APP/common_store.py" ] && [ -f "$APP/app.py" ] && [ -f "$APP/na_routes.py" ]; then
+  A1=$(count_in "$APP/storage.py" 'def page_snapshot_put(name, fp, gz_bytes)')
+  A2=$(count_in "$APP/storage.py" 'def page_snapshot_get(name):')
+  A3=$(count_in "$APP/common_store.py" 'page_snapshot_get, page_snapshot_put')
+  A4=$(count_in "$APP/app.py" "@app.route('/api/state-snap')")
+  A5=$(count_in "$APP/na_routes.py" "@bp.route('/api/page-snap')")
+  A6=$(count_in "$APP/na_routes.py" 'def _report_payload():')
+  A7=$(count_in "$APP/na_routes.py" 'def _new_color_payload():')
+  A8=$(count_in "$APP/static/app.js" "apiCall('/api/state-snap'")
+  A9=$(count_in "$APP/templates/na_index.html" '/na/api/page-snap?kind=')
+  [ "$A1" -ge 1 ] && ok "快照落盘/上云函数存在" || bad "page_snapshot_put 缺失"
+  [ "$A2" -ge 1 ] && ok "快照读取回落函数存在" || bad "page_snapshot_get 缺失"
+  [ "$A3" -ge 1 ] && ok "统一存储层已转发快照接口" || bad "common_store 未转发"
+  [ "$A4" -ge 1 ] && ok "清洗看板共享快照接口存在" || bad "/api/state-snap 缺失"
+  [ "$A5" -ge 1 ] && ok "新品/新色共享快照接口存在" || bad "/na/api/page-snap 缺失"
+  [ "$A6" -ge 1 ] && ok "新品 payload 已抽公共函数" || bad "_report_payload 缺失"
+  [ "$A7" -ge 1 ] && ok "新色 payload 已抽公共函数" || bad "_new_color_payload 缺失"
+  [ "$A8" -ge 1 ] && ok "清洗前端已接共享快照" || bad "app.js 未接 state-snap"
+  [ "$A9" -ge 2 ] && ok "新品/新色前端已接共享快照" || bad "na_index 未接 page-snap"
+  echo "  提示: 快照 fp 与业务数据指纹同源，不匹配就地重建；OSS 不可用时自动回落 ECS 本地盘。"
+else
+  bad "4.39 自查跳过：关键文件缺失"
+fi
+
+say "4.40 红线价历史期懒加载自查（2026-12-10 P1）"
+_RL="$APP/redline_app/index.html"
+if [ -f "$_RL" ] && [ -f "$APP/redline_store.py" ]; then
+  B1=$(count_in "$_RL" 'queryPeriodsMeta: async function ()')
+  B2=$(count_in "$_RL" 'periodMetas = await Cloud.queryPeriodsMeta()')
+  B3=$(count_in "$_RL" 'function ensurePeriodRows()')
+  B4=$(count_in "$_RL" 'p.rowCount || ((p.rows || []).length)')
+  B5=$(count_in "$APP/redline_store.py" "'row_count': len(o.get('rows') or [])")
+  [ "$B1" -ge 1 ] && ok "轻量期次清单接口存在" || bad "queryPeriodsMeta 缺失"
+  [ "$B2" -ge 1 ] && ok "首屏只读期次 meta" || bad "首屏仍在拉全量期次"
+  [ "$B3" -ge 1 ] && ok "历史期明细懒加载函数存在" || bad "ensurePeriodRows 缺失"
+  [ "$B4" -ge 1 ] && ok "结果签名兼容 meta-only 期次" || bad "签名未兼容 rowCount"
+  [ "$B5" -ge 1 ] && ok "后端期次 meta 写入行数" || bad "row_count 缺失"
+  echo "  提示: 首屏不再下载 8 期明细；点「趋势分析」时才拉，会话内只拉一次。"
+else
+  bad "4.40 自查跳过：红线页或 redline_store.py 缺失"
+fi
+
+say "4.41 SKU 明细服务端分页自查（2026-12-10 P1）"
+if [ -f "$APP/app.py" ] && [ -f "$APP/static/app.js" ]; then
+  C1=$(count_in "$APP/app.py" "@app.route('/api/state-page'")
+  C2=$(count_in "$APP/app.py" "@app.route('/api/state-export'")
+  C3=$(count_in "$APP/app.py" "def _state_page_filter(body)")
+  C4=$(count_in "$APP/app.py" "'row_count': len(rows)")
+  C5=$(count_in "$APP/static/app.js" 'serverSide: true')
+  C6=$(count_in "$APP/static/app.js" "apiCall('/api/state-page'")
+  C7=$(count_in "$APP/static/app.js" 'cols.push({ data: HEADER.length, visible: false')
+  C8=$(count_in "$APP/static/app.js" "function saveAnomaly(row, status, note)")
+  [ "$C1" -ge 1 ] && ok "服务端分页接口存在" || bad "/api/state-page 缺失"
+  [ "$C2" -ge 1 ] && ok "服务端导出接口存在" || bad "/api/state-export 缺失"
+  [ "$C3" -ge 1 ] && ok "前后台共用过滤口径存在" || bad "_state_page_filter 缺失"
+  [ "$C4" -ge 1 ] && ok "首屏 payload 不再下发全量行" || bad "rows 未从首屏移除"
+  [ "$C5" -ge 1 ] && ok "DataTables 已切 serverSide" || bad "仍是浏览器全量渲染"
+  [ "$C6" -ge 1 ] && ok "前端分页请求已接线" || bad "state-page 未接线"
+  [ "$C7" -ge 1 ] && ok "隐藏列携带原始行号" || bad "异常确认失去行定位"
+  [ "$C8" -ge 1 ] && ok "异常确认按行对象保存" || bad "saveAnomaly 签名未改"
+  echo "  提示: 筛选/搜索/排序/分页均走后端；导出按当前条件由服务端生成 CSV。"
+else
+  bad "4.41 自查跳过：app.py 或 app.js 缺失"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
