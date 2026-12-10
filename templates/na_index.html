@@ -1290,7 +1290,10 @@ function runProcess() {
             //   - new-color：跳回新色页（下面已 loadNewColor 刷新，这里只切视图）
             //   - upload(系统设置)：新品视角最常用，跳新品并同步左侧高亮
             if (data.report_exists) {
-                html += '<div style="text-align:center;margin-top:12px;"><button class="btn btn-primary" onclick="goReportFrom(' + JSON.stringify(triggerView) + ')">查看报告</button></div>';
+                // 2026-12-10 修复: 原写法 onclick="goReportFrom("+JSON.stringify(view)+")" 产生
+                // onclick="goReportFrom("new-arrival")"，双引号嵌套被浏览器截断 → JS 语法错误、点击没反应。
+                // triggerView 是受控枚举(upload/new-arrival/new-color)，用单引号包裹参数即可。
+                html += '<div style="text-align:center;margin-top:12px;"><button class="btn btn-primary" onclick="goReportFrom(\'' + triggerView + '\')">查看报告</button></div>';
             }
             document.getElementById('modalTitle').textContent = data.success ? '处理完成!' : '处理完成(有警告)';
             document.getElementById('modalContent').innerHTML = html;

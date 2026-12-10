@@ -480,6 +480,30 @@ function bindUploadUI() {
 
 /* 2026-12-10 上传入口收敛: uploadRef/uploadLx/uploadWm/uploadAdmin/uploadTemu/uploadOps/upload 已移除 */
 
+/* 2026-12-10 修复: 上传入口收敛时误删了 rebuild() 定义, 但 btn-rebuild / btn-guide-rebuild
+   仍在调用它 → 点「按当前数据源重算」报 ReferenceError、无反应。此处补回。
+   依赖 showProgress/hideProgress/refreshStatus/loadState/safeJson/apiCall 均在本文件。 */
+function rebuild(msgEl) {
+  const msg = msgEl || $$('#ref-msg') || $$('#guide-msg');
+  if (msg) { if (msg.className !== undefined) msg.className = 'msg'; if (msg.style) msg.style.color = ''; msg.textContent = ''; }
+  showProgress('正在按当前数据源重算…');
+  apiCall('/api/rebuild', { method: 'POST' })
+    .then(safeJson)
+    .then(({ ok, d }) => {
+      if (!ok || !d.ok) {
+        hideProgress();
+        if (msg) { msg.className = 'msg err'; msg.textContent = '✗ ' + (d.msg || '重算失败'); }
+        return;
+      }
+      // 重算不算上传新表格 → 数据更新时间保持不变。先 refreshStatus 清 *_stale，再载入明细渲染。
+      refreshStatus().then(() => loadState(msg, '重算完成，数据更新时间保持不变'));
+    })
+    .catch(err => {
+      hideProgress();
+      if (msg) { msg.className = 'msg err'; msg.textContent = '✗ 重算失败：' + ((err && err.message) || err); }
+    });
+}
+
 /** 载入看板数据（17MB JSON，较慢，用进度遮罩给出反馈）
  *  msgEl: 可选，用于显示完成/失败提示的元素
  *  doneNote: 可选，完成时追加的说明文字 */

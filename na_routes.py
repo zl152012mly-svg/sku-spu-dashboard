@@ -915,6 +915,21 @@ def run_scripts():
             'returncode': returncode,
         })
 
+        # 2026-12-10: 新色判定其实在 process_data() 内部一起跑了，但结果列表只显示"新品跟进"，
+        # 用户误以为新色没处理。这里单独列一条，让处理结果显示真实覆盖范围。
+        nc_err_path = OUTPUT_DIR / "new_color_error.json"
+        nc_data_path = OUTPUT_DIR / "new_color_data.json"
+        nc_ok = success and ("新色跟进判定完成" in stdout_text)
+        if nc_ok and nc_err_path.exists():
+            nc_ok = False   # 本次判定失败会写 error 文件（process_script 成功时不会新建）
+        results.append({
+            'script': '新色跟进处理',
+            'success': nc_ok,
+            'output': ('新色快照已更新（与新品同批计算）' if nc_ok else '未检测到新色判定完成日志'),
+            'error': (nc_err_path.read_text(encoding='utf-8')[:1000] if (not nc_ok and nc_err_path.exists()) else ''),
+            'returncode': 0 if nc_ok else 1,
+        })
+
         # 重新处理时: 把旧 stock_note 中同名 SPU 的可编辑字段继承到新 report_data.json
         # (上一次更新中存在的 SPU 且本次仍在数据中, 则保留其历史值)
         if success:
@@ -993,6 +1008,38 @@ def run_scripts():
             'success': False,
             'output': '',
             'error': f'调用异常: {type(e).__name__}: {str(e)}',
+            'returncode': -1,
+        })
+
+    # 2026-12-10: 系统设置「处理并生成报告」联动 SKU&SPU 清洗重算（用户拍板：后端一次性串行）。
+    # 清洗重算是 app.py 的全局函数，na_routes 不能顶部 import app（app 在 create_app 里才 import 本蓝图），
+    # 故此处延迟 import —— 运行时 app 模块已完全初始化，无循环依赖风险。
+    try:
+        import app as _main_app
+        ok_clean, info_clean = _main_app.rebuild_clean_data()
+        if ok_clean:
+            stats = info_clean if isinstance(info_clean, dict) else {}
+            results.append({
+                'script': 'SKU&SPU清洗重算',
+                'success': True,
+                'output': '清洗看板已按当前数据源重算（%s 行）' % (stats.get('rows') or stats.get('total_rows') or '—'),
+                'error': '',
+                'returncode': 0,
+            })
+        else:
+            results.append({
+                'script': 'SKU&SPU清洗重算',
+                'success': False,
+                'output': '',
+                'error': str(info_clean),
+                'returncode': 1,
+            })
+    except Exception as e:
+        results.append({
+            'script': 'SKU&SPU清洗重算',
+            'success': False,
+            'output': '',
+            'error': f'联动异常: {type(e).__name__}: {str(e)}',
             'returncode': -1,
         })
 

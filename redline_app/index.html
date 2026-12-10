@@ -2406,6 +2406,72 @@ function autoMapDdpCols(src) {
   if (biao >= 0) src.config.biaoDdpCol = biao;
   if (xuan >= 0) src.config.xuanDdpCol = xuan;
 }
+/* 红线价表：按表头自动对位 6 列（2026-12-10）
+   真实表是双行表头：row0=中文说明，row1=英文 key（sku / ddp_us_select / ddp_us_standard /
+   seller_price_us / temu_floorprice_us / temu_floorprice_newmarket / temu_floorprice_ca）。
+   ① 英文 key 归一化后精确匹配（最稳，列顺序怎么变都不会串列）；
+   ② 中文表头兜底（兼容只有一行的老表，带 CA / 新市场排除，避免美国价串到别的价列）；
+   ③ DDP 再走一次原正则口径兜底。
+   匹配不到的字段：DDP 设 -1（不选），其余保留默认列并列入 missed 提示，手动下拉始终可改。 */
+const RL_KEY_MAP = {
+  skuCol:     ['SKU'],
+  xuanDdpCol: ['DDP_US_SELECT'],
+  biaoDdpCol: ['DDP_US_STANDARD'],
+  sellerCol:  ['SELLER_PRICE_US'],
+  temuUsCol:  ['TEMU_FLOORPRICE_US'],
+  temuNewCol: ['TEMU_FLOORPRICE_NEWMARKET']
+};
+const RL_CN_MAP = {
+  skuCol:     [['SKU']],
+  xuanDdpCol: [['选用', 'DDP']],
+  biaoDdpCol: [['标准', 'DDP']],
+  sellerCol:  [['红线售价'], ['SELLER']],
+  temuUsCol:  [['红线TEMU价', 'US'], ['TEMU价', 'US'], ['美国价']],
+  temuNewCol: [['新市场'], ['NEWMARKET']]
+};
+const RL_FIELD_LABEL = { skuCol: 'SKU列', sellerCol: 'Seller红线价', temuUsCol: 'Temu美国价', temuNewCol: 'Temu新市场价' };
+function autoMapRedLineCols(src) {
+  const aoa = src.aoa || [];
+  if (!aoa.length) return { hit: {}, missed: [] };
+  const cfg = src.config;
+  const R0 = aoa[0] || [], R1 = aoa[1] || [];
+  const n = s => String(s == null ? '' : s).toUpperCase().replace(/[\s_\-\/\\.()（）]/g, '');
+  const colCount = redLineColCount(aoa);
+  const hit = {};
+  // ① 英文 key 精确匹配（扫描表头前两行，兼容 key 在第0行或第1行）
+  for (const field in RL_KEY_MAP) {
+    for (let c = 0; c < colCount; c++) {
+      const a = n(R0[c]), b = n(R1[c]);
+      if (!a && !b) continue;
+      if (RL_KEY_MAP[field].some(k => n(k) === a || n(k) === b)) { hit[field] = c; break; }
+    }
+  }
+  // ② 中文表头兜底，带反串排除
+  for (const field in RL_CN_MAP) {
+    if (hit[field] !== undefined) continue;
+    for (let c = 0; c < colCount; c++) {
+      const texts = [n(R0[c]), n(R1[c])].filter(Boolean);
+      const ok = texts.some(v =>
+        RL_CN_MAP[field].some(parts => parts.every(p => v.indexOf(n(p)) >= 0)) &&
+        !(field === 'temuUsCol' && (v.indexOf('CA') >= 0 || v.indexOf('NEWMARKET') >= 0 || v.indexOf('新市场') >= 0)) &&
+        !(field === 'temuNewCol' && v.indexOf('CA') >= 0));
+      if (ok) { hit[field] = c; break; }
+    }
+  }
+  // ③ DDP 原正则口径兜底
+  for (let c = 0; c < colCount; c++) {
+    const hd = n(R0[c]) + '|' + n(R1[c]);
+    if (hit.biaoDdpCol === undefined && /(标准.*DDP|DDP.*标准)/.test(hd)) hit.biaoDdpCol = c;
+    if (hit.xuanDdpCol === undefined && /(选用.*DDP|DDP.*选用)/.test(hd)) hit.xuanDdpCol = c;
+  }
+  const missed = [];
+  ['skuCol', 'sellerCol', 'temuUsCol', 'temuNewCol', 'biaoDdpCol', 'xuanDdpCol'].forEach(field => {
+    if (hit[field] !== undefined) cfg[field] = hit[field];
+    else if (field === 'biaoDdpCol' || field === 'xuanDdpCol') cfg[field] = -1;
+    else missed.push(RL_FIELD_LABEL[field] || field);
+  });
+  return { hit, missed };
+}
 
 function renderRedLineConfig() {
   const opts = redLineColOptions();
@@ -2889,10 +2955,12 @@ function initUploads() {
       if (!aoa.length) throw new Error('空文件');
       state.redLine.aoa = aoa;
       state.redLine.config = { skuCol: 0, sellerCol: 3, temuUsCol: 4, temuNewCol: 5, xuanDdpCol: -1, biaoDdpCol: -1, startRow: 2 };
-      autoMapDdpCols(state.redLine);   // 自动识别 标准DDP/选用DDP 列
+      const mapInfo = autoMapRedLineCols(state.redLine);  // 按表头自动对位全部 6 列（英文 key 精确 + 中文兜底）
       const st = $('redLineStatus');
-      st.textContent = `文件「${f.name}」共 ${aoa.length} 行，请确认列配置（默认：SKU=A列 Seller=D列 Temu美国=E列 Temu新市场=F列${state.redLine.config.biaoDdpCol >= 0 ? ' 标准DDP=自动识别' : ''}${state.redLine.config.xuanDdpCol >= 0 ? ' 选用DDP=自动识别' : ''}）`;
-      st.className = 'file-status';
+      const c = state.redLine.config;
+      const colLbl = i => i >= 0 ? '第' + (i + 1) + '列' : '未选';
+      st.textContent = `文件「${f.name}」共 ${aoa.length} 行；已按表头自动对位：SKU=${colLbl(c.skuCol)} Seller=${colLbl(c.sellerCol)} Temu美国=${colLbl(c.temuUsCol)} Temu新市场=${colLbl(c.temuNewCol)} 标准DDP=${colLbl(c.biaoDdpCol)} 选用DDP=${colLbl(c.xuanDdpCol)}${mapInfo.missed.length ? '；⚠ 未自动识别：' + mapInfo.missed.join('、') + '（请手动确认下拉）' : ''}`;
+      st.className = 'file-status ' + (mapInfo.missed.length ? '' : 'ok');
       renderRedLineConfig();
       applyRedLine();
       cloudSave(SRC_REDLINE, '', 'redLine');
@@ -4200,7 +4268,7 @@ async function rlBackfillPeriod(file, st, ed) {
     // 临时替换
     state.redLine.aoa = aoa;
     state.redLine.config = { skuCol: 0, sellerCol: 3, temuUsCol: 4, temuNewCol: 5, xuanDdpCol: -1, biaoDdpCol: -1, startRow: 2 };
-    autoMapDdpCols(state.redLine);
+    autoMapRedLineCols(state.redLine);  // 历史表同样按表头自动对位（可能与当前表列序不同）
     applyRedLine();
     setCalcProgress('补录：按当前映射重算…', 45);
     await doCalc({ silent: true, skipHistory: true });

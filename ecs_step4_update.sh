@@ -647,6 +647,45 @@ else
   bad "未找到 na_routes.py"
 fi
 
+say "4.35 红线价上传表头自动对位自查（2026-12-10）"
+_RL="$APP/redline_app/index.html"
+if [ -f "$_RL" ]; then
+  C1=$(count_in "$_RL" 'const RL_KEY_MAP = {')
+  C2=$(count_in "$_RL" 'const RL_CN_MAP = {')
+  C3=$(count_in "$_RL" 'function autoMapRedLineCols(src) {')
+  C4=$(count_in "$_RL" 'autoMapRedLineCols(state.redLine)')
+  C5=$(count_in "$_RL" "mapInfo.missed.length ? '；⚠ 未自动识别：'")
+  [ "$C1" -ge 1 ] && ok "英文key映射表存在" || bad "RL_KEY_MAP 缺失"
+  [ "$C2" -ge 1 ] && ok "中文表头兜底表存在" || bad "RL_CN_MAP 缺失"
+  [ "$C3" -ge 1 ] && ok "全列自动对位函数存在" || bad "autoMapRedLineCols 缺失"
+  [ "$C4" -ge 2 ] && ok "上传与补录两处已接入" || bad "自动对位未接入上传/补录"
+  [ "$C5" -ge 1 ] && ok "未识别字段提示保留手动兜底" || bad "missed 提示缺失"
+  echo "  提示: 上传红线价表后按表头英文key(seller_price_us/temu_floorprice_*等)自动对位，列顺序变化无需人工调整；"
+  echo "        匹配不到的字段保持默认列并提示，仍可在下方手动下拉确认。"
+else
+  bad "未找到 redline_app/index.html"
+fi
+
+say "4.36 重算/查看报告/系统设置联动自查（2026-12-10 P1）"
+if [ -f "$APP/static/app.js" ] && [ -f "$APP/templates/na_index.html" ]; then
+  R1=$(count_in "$APP/static/app.js" "function rebuild(msgEl) {")
+  R2=$(count_in "$APP/templates/na_index.html" "goReportFrom(\\'")
+  R3=$(count_in "$APP/app.py" "def rebuild_clean_data():")
+  R4=$(count_in "$APP/na_routes.py" "import app as _main_app")
+  R5=$(count_in "$APP/na_routes.py" "'script': '新色跟进处理'")
+  R6=$(count_in "$APP/na_routes.py" "'script': 'SKU&SPU清洗重算'")
+  [ "$R1" -ge 1 ] && ok "清洗重算 rebuild() 函数已恢复" || bad "rebuild() 缺失(按钮无反应)"
+  [ "$R2" -ge 1 ] && ok "查看报告按钮单引号参数已修复" || bad "goReportFrom 引号嵌套未修"
+  [ "$R3" -ge 1 ] && ok "清洗联动后端函数存在" || bad "rebuild_clean_data 缺失"
+  [ "$R4" -ge 1 ] && ok "na_process 延迟导入已接入" || bad "清洗联动未接线"
+  [ "$R5" -ge 1 ] && ok "新色处理结果条目已补" || bad "新色条目缺失"
+  [ "$R6" -ge 1 ] && ok "SKU清洗联动结果条目已补" || bad "清洗联动条目缺失"
+  echo "  提示: 系统设置「处理并生成报告」现在串行跑 新品+新色+报告+SKU清洗 四步，处理时间会变长(含清洗全量重算)；"
+  echo "        任一步失败不影响其它步骤，结果窗口会逐条显示成功/失败。"
+else
+  bad "未找到 static/app.js 或 templates/na_index.html"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

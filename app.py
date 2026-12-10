@@ -1546,6 +1546,26 @@ def api_upload():
                     'shared_storage': storage.has_cloud()})
 
 
+def rebuild_clean_data():
+    """供 /na/process 联动调用：用留档原始表 + 当前转单表重算清洗看板。
+    返回 (success:bool, msg:str)。与 /api/rebuild 同口径，但不构造 HTTP 响应，
+    避免 gunicorn 单 worker 自调用 HTTP 造成阻塞/死锁。
+    na_routes 以延迟 import app 的方式调用（运行时本模块已完全初始化，无循环依赖）。"""
+    try:
+        if not os.path.exists(LATEST_RAW):
+            return False, '没有留档的原始表，请上传原始报表'
+        name = STATE.get('filename') or 'latest_raw.csv'
+        prev_meta = _read_meta_file(RAW_META)
+        if prev_meta:
+            name = prev_meta.get('filename') or name
+        ok, payload, code = _run_and_store(LATEST_RAW, name, keep_uploaded_at=True)
+        if not ok:
+            return False, str(payload)
+        return True, (payload.get('stats') or {})
+    except Exception as e:
+        return False, '%s: %s' % (type(e).__name__, e)
+
+
 @app.route('/api/rebuild', methods=['POST'])
 def api_rebuild():
     """用留档的最近原始表 + 当前转单表重新生成（转单表更新后用）。"""
