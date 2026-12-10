@@ -625,6 +625,28 @@ else
   bad "未找到 redline_store.py / redline_routes.py / redline_app/index.html"
 fi
 
+say "4.34 系统设置上传落盘前逐槽内容校验自查（2026-12-10 P1）"
+_NR="$APP/na_routes.py"
+if [ -f "$_NR" ]; then
+  U1=$(count_in "$_NR" '_UPLOAD_PRECHECK = {')
+  U2=$(count_in "$_NR" "def _precheck_upload_content(source_id, file_storage):")
+  U3=$(count_in "$_NR" "def _header_preview(path, limit=12):")
+  U4=$(count_in "$_NR" "_precheck_upload_content(source_id, file)")
+  U5=$(count_in "$_NR" "'rejected': True}), 400")
+  U6=$(count_in "$_NR" "file_storage.stream.seek(0)")
+  U7=$(count_in "$_NR" "expect not in types")
+  [ "$U1" -ge 1 ] && ok "8槽位校验映射存在" || bad "_UPLOAD_PRECHECK 缺失"
+  [ "$U2" -ge 1 ] && ok "落盘前校验函数存在" || bad "_precheck_upload_content 缺失"
+  [ "$U3" -ge 1 ] && ok "实际表头预览函数存在" || bad "_header_preview 缺失"
+  [ "$U4" -ge 1 ] && ok "upload 落盘前已调用校验" || bad "upload 未接入校验"
+  [ "$U5" -ge 1 ] && ok "错文件400拒绝且不覆盖" || bad "400 拒绝分支缺失"
+  [ "$U6" -ge 1 ] && ok "校验后文件流已复位" || bad "stream.seek(0) 缺失"
+  [ "$U7" -ge 1 ] && ok "Temu A/B反串检测存在" || bad "A/B 反串检测缺失"
+  echo "  提示: 前端错误提示走 data.error，无需改前端；错文件不会覆盖现有好文件、不传云端、不入队。"
+else
+  bad "未找到 na_routes.py"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

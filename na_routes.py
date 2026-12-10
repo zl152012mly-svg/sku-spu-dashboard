@@ -683,6 +683,93 @@ def _clean_filename(name):
     return name.strip().rstrip('.')
 
 
+# ============================================================
+# P1 (2026-12-10) 上传前逐槽内容校验
+# 背景：此前错文件（套件成员表）传到 Walmart 卡片，落盘+传云端后才在
+#       异步桥接阶段校验失败 → 清洗侧没污染，但新品/新色侧已被覆盖(KeyError:'SKU')。
+# 修复：把校验前移到落盘之前，复用 bridge_main 下游同口径校验器；
+#       失败直接 400 拒绝，绝不覆盖现有好文件、不入异步队列、不传云端。
+# 非共享槽位（上品通知/增长/尺寸/在途/库存）暂不校验，避免误杀。
+# ============================================================
+_UPLOAD_PRECHECK = {
+    'walmart': ('validate_walmart', None),
+    'suite': ('summarize_raw', None),
+    'listing': ('validate_lingxing', None),
+    'transfer': ('validate_transfer', None),
+    'admin': ('validate_admin', None),
+    'style': ('validate_ops', None),
+    'temu_a': ('validate_temu', 'A'),
+    'temu_b': ('validate_temu', 'B'),
+}
+
+
+def _header_preview(path, limit=12):
+    """读文件表头前若干列，仅用于错误提示；读不到返回空列表。"""
+    try:
+        low = str(path).lower()
+        if low.endswith('.csv'):
+            raw = open(path, 'rb').read(8192)
+            for enc in ('utf-8-sig', 'gbk', 'utf-16'):
+                try:
+                    first = raw.decode(enc).splitlines()[0]
+                    return [c.strip() for c in first.split(',')[:limit] if c.strip()]
+                except Exception:
+                    continue
+            return []
+        import openpyxl
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            ws = wb[wb.sheetnames[0]]
+            for row in ws.iter_rows(min_row=1, max_row=1, values_only=True):
+                return [str(c).strip() for c in row[:limit]
+                        if c is not None and str(c).strip()]
+        finally:
+            wb.close()
+    except Exception:
+        return []
+    return []
+
+
+def _precheck_upload_content(source_id, file_storage):
+    """落盘前按槽位校验内容。失败 raise ValueError（含实际表头与提示）。"""
+    rule = _UPLOAD_PRECHECK.get(source_id)
+    if not rule:
+        return
+    import tempfile
+    import bridge_main
+    fname, expect = rule
+    suffix = Path(file_storage.filename or '').suffix or ''
+    fd, tmp = tempfile.mkstemp(prefix='na_precheck_', suffix=suffix)
+    os.close(fd)
+    try:
+        file_storage.save(tmp)
+        file_storage.stream.seek(0)   # 复位，供后续 save_uploaded_file 再次读取
+        hdr = _header_preview(tmp)
+        hdr_text = '、'.join(hdr) if hdr else '（无法读取）'
+        label = next((s['name'] for s in DATA_SOURCES if s['id'] == source_id), source_id)
+        try:
+            fn = getattr(bridge_main, fname)
+            res = fn(tmp)
+        except Exception as e:
+            raise ValueError(
+                '【%s】内容与所选卡片不匹配：%s。实际表头：%s。'
+                '请确认上传到了正确的数据源卡片（现有文件未被覆盖）。'
+                % (label, e, hdr_text))
+        if expect:   # Temu A/B 反串检测（与 bridge_main.push_to_main 同口径）
+            types = res[0] if isinstance(res, tuple) else None
+            if types is not None and expect not in types:
+                raise ValueError(
+                    '【%s】表头判定为 %s 类报表，与所选卡片（%s 类）不符；'
+                    '请确认上传到正确的卡片。实际表头：%s。'
+                    % (label, '/'.join(sorted(types)), expect, hdr_text))
+        print('[upload] 落盘前校验通过: %s (实际表头 %d 列)' % (source_id, len(hdr)))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def save_uploaded_file(file, pattern):
     """保存上传文件: 存新文件(本地+云端) → 成功后才删除同 pattern 旧文件
     自动瘦身 xlsx 内嵌图片 (xl/media/)
@@ -2021,6 +2108,13 @@ def upload():
         return jsonify({'success': False, 'error': f'未知数据源: {source_id}'})
     try:
         original_name = file.filename
+        # 2026-12-10 P1: 落盘前逐槽内容校验 —— 错文件 400 拒绝，绝不覆盖现有好文件。
+        # 必须放在下面的共享类改名与 save_uploaded_file 之前：失败时现有文件/云端/队列都不动。
+        try:
+            _precheck_upload_content(source_id, file)
+        except ValueError as ve:
+            print('[upload] 落盘前校验拒绝 %s <- %s: %s' % (source_id, original_name, ve))
+            return jsonify({'success': False, 'error': str(ve), 'rejected': True}), 400
         is_shared = bool(source.get('shared'))
         # 2026-10-29 入口统一: 共享类数据源固定存「_共享」名（该 pattern 仅此一份），
         # 并在上传成功后自动推送到 SKU&SPU 清洗看板（bridge_main，含同口径解析校验）。
