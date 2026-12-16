@@ -797,6 +797,29 @@ else
   bad "4.41 自查跳过：app.py 或 app.js 缺失"
 fi
 
+say "4.42 SKU 导出改浏览器原生下载自查（2026-12-16 P1）"
+if [ -f "$APP/app.py" ] && [ -f "$APP/static/app.js" ]; then
+  C1=$(count_in "$APP/app.py" "request.form.get('payload')")
+  C2=$(count_in "$APP/app.py" "suffix = '全部' if scope == 'all' else '筛选后'")
+  C3=$(count_in "$APP/static/app.js" "form.id = '__stateExportForm'")
+  C4=$(count_in "$APP/static/app.js" "form.target = frame.name")
+  C5=$(count_in "$APP/static/app.js" "form.elements.payload.value = JSON.stringify(body)")
+  C6=$(count_in "$APP/static/app.js" "form.submit()")
+  # 旧卡死路径必须彻底移除（fetch + r.blob 下载）
+  C7=$(count_in "$APP/static/app.js" "await r.blob()")
+  [ "$C1" -ge 1 ] && ok "后端兼容 form payload 通道" || bad "form payload 未兼容"
+  [ "$C2" -ge 1 ] && ok "文件名按 scope 区分全部/筛选" || bad "导出文件名未区分 scope"
+  [ "$C3" -ge 1 ] && ok "隐藏 form 已创建" || bad "原生下载 form 缺失"
+  [ "$C4" -ge 1 ] && ok "响应落在隐藏 iframe" || bad "iframe target 未设"
+  [ "$C5" -ge 1 ] && ok "筛选条件写入 payload" || bad "payload 未写入"
+  [ "$C6" -ge 1 ] && ok "触发原生提交" || bad "form.submit 缺失"
+  [ "$C7" -eq 0 ] && ok "旧 fetch blob 卡死路径已移除" || bad "仍在用 fetch blob 下载"
+  echo "  提示: 导出改浏览器原生下载，11MB 响应由下载管理器接管，可看进度/可取消；"
+  echo "        企业微信内置浏览器不再卡「正在服务端生成 CSV…」。JSON 通道保留兼容。"
+else
+  bad "4.42 自查跳过：app.py 或 app.js 缺失"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

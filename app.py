@@ -1771,17 +1771,35 @@ def api_state_page():
 
 @app.route('/api/state-export', methods=['POST'])
 def api_state_export():
-    """按当前筛选/搜索导出全部行（服务端生成，浏览器不再保存全量 ROWS）。"""
+    """按当前筛选/搜索导出全部行（服务端生成，浏览器不再保存全量 ROWS）。
+
+    2026-12-16：支持两种入参，解决「服务端生成 + fetch blob 下载」在弱网/企业微信内置浏览器
+    下响应体读取卡死、提示永远停在「正在服务端生成 CSV…」且不报错的问题：
+      ① JSON body（fetch 兼容，老前端/回归脚本仍可用）；
+      ② form 表单 payload（JSON 字符串）+ scope —— 浏览器原生下载走 form+iframe，
+         响应体由浏览器下载管理器接管，不再经过 JS blob，不受 fetch 超时盲区影响。
+    """
     if STATE['rows'] is None:
         return jsonify({'ok': False, 'msg': '暂无数据'}), 400
     b = request.get_json(force=True, silent=True) or {}
+    scope = ''
+    if not b and request.form:
+        # 原生 form 通道：payload 是一段 JSON 字符串；scope=all|filtered 决定文件名
+        raw = request.form.get('payload') or ''
+        scope = request.form.get('scope') or ''
+        if raw:
+            try:
+                b = json.loads(raw) or {}
+            except (ValueError, TypeError):
+                b = {}
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(STATE['header'] or [])
     w.writerows((row for _, row in _state_page_filter(b)))
     data = buf.getvalue().encode('utf-8-sig')
+    suffix = '全部' if scope == 'all' else '筛选后'
     return send_file(io.BytesIO(data), as_attachment=True,
-                     download_name='SKU平台信息_清洗明细_筛选后.csv',
+                     download_name='SKU平台信息_清洗明细_%s.csv' % suffix,
                      mimetype='text/csv')
 
 

@@ -121,27 +121,43 @@ function pageFilterBody(useFilters, searchText) {
   }
   return body;
 }
-/** 服务端导出：全部 / 当前筛选结果，浏览器不再持有 6.8 万行 */
-async function exportStateCsv(useFilters) {
+/** 服务端导出：全部 / 当前筛选结果，浏览器不再持有 6.8 万行
+ *  2026-12-16：改浏览器原生下载（隐藏 form POST + iframe）。
+ *  旧实现 fetch + r.blob()：超时只保护到响应头，读 11MB 响应体时若网络/企业微信内置浏览器卡住，
+ *  提示会永远停在「正在服务端生成 CSV…」且不报错（用户反馈等半小时无下载）。
+ *  原生下载的响应体由浏览器下载管理器接管，可显示进度、可取消，不再经过 JS blob。 */
+function exportStateCsv(useFilters) {
   const search = useFilters && TABLE ? ($('#tbl_filter', TABLE.table().container())?.value || '') : '';
   const body = pageFilterBody(useFilters, search);
   const tip = $$('#dl-tip');
-  if (tip) tip.textContent = '正在服务端生成 CSV…';
   try {
-    const r = await apiCall('/api/state-export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), timeoutMs: 120000
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const blob = await r.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'SKU平台信息_清洗明细_' + (useFilters ? '筛选后' : '全部') + '_' + new Date().toISOString().slice(0, 10) + '.csv';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (tip) { tip.textContent = '已生成 CSV，请查看浏览器下载'; setTimeout(() => { tip.textContent = ''; }, 5000); }
+    let form = document.getElementById('__stateExportForm');
+    if (!form) {
+      const frame = document.createElement('iframe');
+      frame.name = '__stateExportFrame';
+      frame.style.display = 'none';
+      document.body.appendChild(frame);
+      form = document.createElement('form');
+      form.id = '__stateExportForm';
+      form.method = 'POST';
+      form.action = '/api/state-export';
+      form.target = frame.name;               // 响应落在隐藏 iframe，不跳走当前页
+      form.style.display = 'none';
+      const payload = document.createElement('input');
+      payload.type = 'hidden'; payload.name = 'payload';
+      const scope = document.createElement('input');
+      scope.type = 'hidden'; scope.name = 'scope';
+      form.appendChild(payload); form.appendChild(scope);
+      document.body.appendChild(form);
+    }
+    form.elements.payload.value = JSON.stringify(body);
+    form.elements.scope.value = useFilters ? 'filtered' : 'all';
+    // 鉴权：主站取数每次都带 X-Auth-Token，auth.py 会写回 session；form 同域提交自动带 cookie。
+    if (tip) tip.textContent = '已开始下载，请查看浏览器下载栏（数据量大时请稍候）';
+    form.submit();
+    if (tip) setTimeout(() => {
+      if (tip.textContent.indexOf('已开始下载') === 0) tip.textContent = '';
+    }, 12000);
   } catch (e) {
     if (tip) { tip.textContent = '导出失败：' + (e && e.message || e); setTimeout(() => { tip.textContent = ''; }, 6000); }
   }
