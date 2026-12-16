@@ -863,12 +863,18 @@ if [ -f "$APP/alloc_routes.py" ] && [ -f "$APP/app.py" ] \
   G4=$(count_in "$APP/alloc_routes.py" "'alloc_stock': 'inventory'")
   G5=$(count_in "$APP/alloc_routes.py" "'alloc_dims': 'sku_dims'")
   G6=$(count_in "$APP/app.py" "from alloc_routes import bp as alloc_bp")
+  G7=$(count_in "$APP/alloc_routes.py" "/api/special-demand")
+  G8=$(count_in "$APP/static/alloc_adapter.js" "buildSpecialMap")
+  G9=$(count_in "$APP/alloc_app/index.html" "specialPanel")
   [ "$G1" -ge 1 ] && ok "alloc 蓝图有 current_role 鉴权守卫" || bad "alloc 接口无 admin 守卫"
   [ "$G2" -ge 1 ] && ok "alloc 快照走 page_snapshot_put" || bad "alloc 快照通道缺失"
   [ "$G3" -ge 1 ] && ok "alloc 需求表专属卡已注册" || bad "alloc 需求表卡缺失"
   [ "$G4" -ge 1 ] && [ "$G5" -ge 1 ] && ok "alloc 库存/尺寸改读共享卡(inventory/sku_dims)" || bad "alloc 共享卡映射缺失"
   [ "$G6" -ge 1 ] && ok "alloc_bp 已在 app.py 注册" || bad "alloc_bp 未注册"
+  [ "$G7" -ge 1 ] && ok "特殊需求指定仓 API 已部署" || bad "特殊需求指定仓 API 缺失"
+  [ "$G8" -ge 1 ] && [ "$G9" -ge 1 ] && ok "特殊需求可编辑页面+适配层已部署" || bad "特殊需求前端缺失"
   echo "  提示: alloc 仅 admin 可见；需求表专属卡+库存清单/SKU尺寸信息共享卡在【系统设置→数据源管理】上传；计算在浏览器 Worker，后端不重算。"
+  echo "  提示: 特殊需求在调拨页内展开维护（服务端共享）；更换需调拨需求表后清单自动清空。"
 else
   bad "4.43 自查跳过：alloc 后端文件或 app.py/console_index.html/na_routes.py 缺失"
 fi

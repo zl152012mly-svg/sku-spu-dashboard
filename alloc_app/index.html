@@ -51,7 +51,15 @@
 .empty{padding:28px;text-align:center;color:#64748b;background:#fff;border:1px dashed #cbd5e1;border-radius:10px}
 .validation{background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 16px;color:#b91c1c;margin:10px 0}
 .validation ul{margin:6px 0 0 18px}
-@media(max-width:720px){.canon{margin-left:0}.car-meta,.verify{margin-left:0}}
+.special-box{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:10px 0}
+.special-bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.special-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+.special-table th,.special-table td{border:1px solid #e2e8f0;padding:6px 8px;text-align:left}
+.special-table th{background:#f1f5f9;color:#475569;font-weight:600}
+.special-table input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px}
+.special-table .col-sku{width:32%}.special-table .col-wh{width:52%}.special-table .col-act{width:16%}
+.special-empty{padding:18px;text-align:center;color:#64748b;border:1px dashed #cbd5e1;border-radius:8px;margin-top:8px}
+@media(max-width:720px){.canon{margin-left:0}.car-meta,.verify{margin-left:0}.special-table .col-sku,.special-table .col-wh,.special-table .col-act{width:auto}}
 </style>
 </head>
 <body>
@@ -98,6 +106,20 @@
       <b>数据校验未通过，以下行需修正（整批不计算）：</b>
       <ul id="allocValidationList"></ul>
     </div>
+
+    <details class="special-box" id="specialPanel">
+      <summary style="cursor:pointer;font-weight:600">特殊需求指定仓清单（<span id="specialCount">0</span>）· 展开维护</summary>
+      <div style="margin-top:10px">
+        <div class="special-bar">
+          <span class="sub" id="specialMeta"></span>
+          <button class="btn sm" id="btnSpecialAdd" type="button">+ 新增一行</button>
+          <button class="btn sm" id="btnSpecialSave" type="button">保存清单</button>
+        </div>
+        <div id="specialCleared" class="ready-hint warn" hidden></div>
+        <p class="hint">一个 SKU 可填多个仓（逗号 / 顿号 / 空格分隔）；这些 SKU 只从指定仓调拨，指定仓库存不足只记缺口、不自动换仓。每次重新上传「需调拨需求表」后本清单自动清空，需重新维护。</p>
+        <div id="specialHost"></div>
+      </div>
+    </details>
 
     <div class="result-head" id="resultHead" hidden>
       <div id="conclusion"></div>

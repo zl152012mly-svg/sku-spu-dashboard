@@ -10,6 +10,8 @@ alloc_routes.py —— 调拨凑车模块（第 6 模块）后端蓝图，挂载
   GET  /alloc/                         渲染 alloc_app/index.html（iframe 内嵌）
   GET  /alloc/api/bootstrap            三槽解析行数组 + ready/行数/更新时间 + 固定参数/别名
   GET  /alloc/api/transfer-groups      转单分组（union-find，master_sku 派生，含 dest_warehouse 提示）
+  GET  /alloc/api/special-demand       特殊需求指定仓清单（服务端共享；需求表更新后自动清空）
+  POST /alloc/api/special-demand       保存特殊需求指定仓清单（SKU→多仓）
   POST /alloc/api/snapshot             写结果快照（gzip+JSON，batch_id 幂等）
   GET  /alloc/api/snapshot/<batch_id>  读结果快照（gzip+JSON）
 
@@ -108,6 +110,13 @@ _PLATFORM_WAREHOUSES = {'kh-wayfair-cg'}   # 与 _norm(wh) 一致（小写、保
 
 # 单件体积换算系数：1 立方英寸 = 0.0000163871 立方米
 _IN3_TO_M3 = 0.0000163871
+
+# 特殊需求指定仓清单（2026-12-16 新增）：
+#   页面内可编辑、存服务端共享（OSS 优先 + 本地副本），不是数据源上传卡。
+#   「需调拨需求表」文件版本变化 → 清单自动清空；一个 SKU 可指定多个仓；
+#   指定仓无库存/不足只记缺口，绝不自动改从其它仓调拨。
+_SPECIAL_KEY = 'alloc/special_demand.json'
+_SPECIAL_VERSION = 1
 
 
 # ============================ 鉴权 ============================
@@ -308,6 +317,124 @@ def _slot_payload(slot, with_rows=True, row_limit=5000):
     return out
 
 
+# ============================ 特殊需求指定仓清单 ============================
+def _special_store():
+    """拿到新版 common_store 门面（云 OSS 优先，本地兜底）。"""
+    _n, na_core = _na()
+    return na_core.cloud_store
+
+
+def _demand_signature():
+    """需求表版本签名：文件名 + 修改时间 + 体积 + 行数。
+    包含行数是为了兜住「同分钟覆盖、体积四舍五入相同」的上传；读一次表头级解析即可。
+    需求表缺失时返回空串（不触发清空，避免误删人工维护的特殊需求）。
+    """
+    na_routes, _na_core = _na()
+    src = _source_by_id('alloc_demand')
+    if not src:
+        return ''
+    info = na_routes._source_file_info(src)
+    if not info.get('found'):
+        return ''
+    rows = 0
+    try:
+        path, _unused = _locate_slot('alloc_demand')
+        if path:
+            parsed, _header, _hits = _read_xlsx_rows(path, HEADER_ALIASES['alloc_demand'])
+            rows = len(parsed)
+    except Exception:
+        rows = 0
+    return '%s|%s|%s|%d' % (str(info.get('name') or ''), str(info.get('modified') or ''),
+                            str(info.get('size_mb') or ''), rows)
+
+
+def _special_load():
+    """读服务端共享清单；OSS 读失败时回退本地副本（与写路径对称）。"""
+    cs = _special_store()
+    rec = None
+    try:
+        rec = cs.read_json(cs.BUCKET_UPLOADS, _SPECIAL_KEY)
+    except Exception:
+        rec = None
+    if not isinstance(rec, dict):
+        try:
+            import common_store
+            p = common_store.NA_DATA_DIR / _SPECIAL_KEY
+            rec = json.loads(p.read_text(encoding='utf-8')) if p.exists() else None
+        except Exception:
+            rec = None
+    if not isinstance(rec, dict):
+        rec = {}
+    raw_items = rec.get('items')
+    if not isinstance(raw_items, list):
+        raw_items = []
+    items = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        sku = str(it.get('sku') or '').strip()
+        whs = it.get('warehouses')
+        if isinstance(whs, str):
+            whs = [whs]
+        if not isinstance(whs, list):
+            whs = []
+        whs = [str(w).strip() for w in whs if str(w or '').strip()]
+        if not sku or not whs:
+            continue
+        items.append({'sku': sku, 'warehouses': whs, 'note': str(it.get('note') or '')})
+    rec['items'] = items
+    return rec
+
+
+def _special_save(rec):
+    cs = _special_store()
+    ok = False
+    try:
+        ok = bool(cs.write_json(cs.BUCKET_UPLOADS, _SPECIAL_KEY, rec))
+    except Exception:
+        ok = False
+    if not ok:
+        # write_json 先写本地再传 OSS；OSS 失败仍算可用（ECS 单机本地副本共享）
+        try:
+            import common_store
+            ok = (common_store.NA_DATA_DIR / _SPECIAL_KEY).exists()
+        except Exception:
+            ok = False
+    return ok
+
+
+def _special_state():
+    """GET 语义：必要时自动清空，并返回当前清单 + 版本留痕。"""
+    rec = _special_load()
+    sig = _demand_signature()
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    cleared = False
+    if sig and rec.get('demand_sig') and str(rec['demand_sig']) != sig:
+        # 需求表更新：清单默认清空，等管理员重新维护特殊品。
+        rec = {'version': _SPECIAL_VERSION, 'demand_sig': sig, 'items': [],
+               'updated_at': now, 'cleared_at': now, 'clear_reason': '需调拨需求表已更新'}
+        _special_save(rec)
+        cleared = True
+    elif sig and not rec.get('demand_sig'):
+        rec['demand_sig'] = sig
+        rec.setdefault('version', _SPECIAL_VERSION)
+        rec.setdefault('updated_at', now)
+        _special_save(rec)
+    rec.setdefault('version', _SPECIAL_VERSION)
+    rec.setdefault('updated_at', '')
+    return {
+        'ok': True,
+        'items': rec.get('items') or [],
+        'count': len(rec.get('items') or []),
+        'demand_sig': rec.get('demand_sig', ''),
+        'cleared': cleared,
+        'cleared_at': rec.get('cleared_at', ''),
+        'clear_reason': rec.get('clear_reason', ''),
+        'updated_at': rec.get('updated_at', ''),
+        'rule': '需求表更新后自动清空；一个 SKU 可指定多仓；指定仓不足只记缺口、不换仓'
+    }
+
+
 def _batch_id_valid(bid):
     return bool(re.fullmatch(r'[A-Za-z0-9_-]{1,64}', str(bid or '')))
 
@@ -366,11 +493,14 @@ def api_bootstrap():
         }
 
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    # 特殊需求清单随 bootstrap 一起下发：GET 语义内含「需求表更新→自动清空」。
+    special = _special_state()
     return jsonify({
         'ok': True,
         'isAdmin': True,
         'params': ALLOC_PARAMS,
         'aliases': HEADER_ALIASES,
+        'special': special,              # 服务端共享的特殊需求指定仓清单
         'sources': sources,              # 保留原结构（兼容其它潜在消费者）
         # 顶层契约（前端 pickRows/sourceStatus 读这里）
         'demand': _top('alloc_demand'),
@@ -450,6 +580,66 @@ def api_transfer_groups():
             'master_derived': True,  # 前端据此标「派生主SKU·待确认」
         })
     return jsonify({'ok': True, 'available': True, 'groups': out, 'count': len(out)})
+
+
+@bp.route('/api/special-demand', methods=['GET'])
+def api_special_get():
+    """读特殊需求清单；需求表版本变了就自动清空并留痕。"""
+    return jsonify(_special_state())
+
+
+@bp.route('/api/special-demand', methods=['POST'])
+def api_special_put():
+    """保存特殊需求清单：items=[{sku, warehouses:[仓1,仓2], note?}]，SKU 唯一（重复行合并仓）。"""
+    body = request.get_json(force=True, silent=True) or {}
+    items = body.get('items')
+    if not isinstance(items, list):
+        return jsonify({'ok': False, 'msg': 'items 必须是数组'}), 400
+    if len(items) > 2000:
+        return jsonify({'ok': False, 'msg': '特殊需求清单最多 2000 行'}), 400
+
+    merged = {}
+    order = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        sku = str(it.get('sku') or '').strip()
+        if not sku:
+            return jsonify({'ok': False, 'msg': '存在 SKU 为空的行'}), 400
+        whs = it.get('warehouses')
+        if isinstance(whs, str):
+            whs = [whs]
+        if not isinstance(whs, list):
+            whs = []
+        whs = [str(w).strip() for w in whs if str(w or '').strip()]
+        if not whs:
+            return jsonify({'ok': False, 'msg': 'SKU ' + sku + ' 未指定任何仓库'}), 400
+        for w in whs:
+            if _norm(w) in _PLATFORM_WAREHOUSES:
+                return jsonify({'ok': False, 'msg': 'SKU ' + sku + ' 指定了平台仓 ' + w + '（不参与调拨）'}), 400
+        key = sku.upper()
+        if key not in merged:
+            merged[key] = {'sku': sku, 'warehouses': [], 'note': str(it.get('note') or '')}
+            order.append(key)
+        for w in whs:
+            if w not in merged[key]['warehouses']:
+                merged[key]['warehouses'].append(w)
+    clean = [merged[k] for k in order]
+
+    # 防止页面停留期间后台换了需求表：若版本变了先让管理员刷新，避免把旧清单写回新版本。
+    rec = _special_load()
+    sig = _demand_signature()
+    if sig and rec.get('demand_sig') and str(rec['demand_sig']) != sig:
+        return jsonify({'ok': False, 'code': 409,
+                        'msg': '需调拨需求表已更新，特殊需求清单已清空，请刷新页面后重新维护'}), 409
+
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    new_rec = {'version': _SPECIAL_VERSION, 'demand_sig': sig, 'items': clean,
+               'updated_at': now}
+    if not _special_save(new_rec):
+        return jsonify({'ok': False, 'msg': '特殊需求清单写入失败（本地与云端均不可用）'}), 500
+    return jsonify({'ok': True, 'items': clean, 'count': len(clean),
+                    'demand_sig': sig, 'updated_at': now, 'cleared': False})
 
 
 @bp.route('/api/snapshot', methods=['POST'])

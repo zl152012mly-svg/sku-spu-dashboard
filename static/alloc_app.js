@@ -51,7 +51,8 @@
     catch (e) { toast('本次数据未能保存，导出后请留存文件', 'warn'); return false; }
   }
 
-  var runtime = { bootstrap: null, transferGroups: [], result: null, engine: null, worker: null, computing: false };
+  var runtime = { bootstrap: null, transferGroups: [], result: null, engine: null, worker: null, computing: false,
+                  special: null, specialMap: {} };
 
   // ---------- 埋点 ----------
   function emit(name, props) {
@@ -87,7 +88,15 @@
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {})
-    }).then(function (r) { if (!r.ok) throw new Error('接口错误 ' + r.status); return r.json(); });
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) {
+          var err = new Error((j && j.msg) || ('接口错误 ' + r.status));
+          err.code = (j && j.code) || r.status; err.body = j; throw err;
+        }
+        return j;
+      });
+    });
   }
 
   // ---------- bootstrap 数据归一化（兼容多种后端结构）----------
@@ -156,9 +165,12 @@
         runtime.demand = pickRows(b, ['demand', 'alloc_demand', 'demand_rows']);
         runtime.stock = pickRows(b, ['stock', 'alloc_stock', 'stock_rows']);
         runtime.dims = pickRows(b, ['dims', 'dimensions', 'alloc_dims', 'dims_rows']);
+        runtime.special = b.special || { ok: true, items: [], count: 0, cleared: false };
+        runtime.specialMap = A.buildSpecialMap(runtime.special.items);
         state.bootstrapAt = b.calc_at || b.bootstrap_at || new Date().toISOString();
         saveState();
         renderSources(b);
+        renderSpecial();
         applyManualToDim();
         renderReady();
         $('#allocLoading').hidden = true;
@@ -190,6 +202,84 @@
         (s.ready ? '' : '<a class="link" href="' + d.jump + '" target="_top">去上传</a>') + '</div>';
     });
     $('#allocSources').innerHTML = html;
+  }
+
+  // ---------- 特殊需求指定仓（服务端共享，可编辑） ----------
+  function splitWarehouses(text) {
+    return String(text == null ? '' : text).split(/[,，、;；\s]+/)
+      .map(function (x) { return x.trim(); }).filter(function (x) { return !!x; });
+  }
+  function renderSpecial() {
+    var sp = runtime.special || { items: [], count: 0 };
+    var items = Array.isArray(sp.items) ? sp.items : [];
+    if (sp.cleared) { var panel = $('#specialPanel'); if (panel) panel.open = true; }
+    var countEl = $('#specialCount'); if (countEl) countEl.textContent = items.length;
+    var meta = $('#specialMeta');
+    if (meta) {
+      var sigName = String(sp.demand_sig || '').split('|')[0] || '—';
+      meta.textContent = sp.updated_at
+        ? ('已保存 ' + sp.updated_at + ' · 需求表版本 ' + sigName)
+        : '清单为空 · 保存后所有管理员共享';
+    }
+    var cleared = $('#specialCleared');
+    if (cleared) {
+      cleared.hidden = !sp.cleared;
+      if (sp.cleared) cleared.textContent = '需求表已更新（' + (sp.clear_reason || '') + '），特殊需求清单已自动清空，请重新维护特殊品。';
+    }
+    var host = $('#specialHost'); if (!host) return;
+    if (!items.length) {
+      host.innerHTML = '<div class="special-empty">清单为空；若有特殊品，点「+ 新增一行」维护 SKU 与指定仓。</div>';
+      return;
+    }
+    host.innerHTML = '<table class="special-table"><thead><tr>' +
+      '<th class="col-sku">SKU</th><th class="col-wh">指定出货仓（多个用逗号分隔）</th><th class="col-act">操作</th>' +
+      '</tr></thead><tbody>' + items.map(function (it, i) {
+        return '<tr data-row="' + i + '">' +
+          '<td><input type="text" class="sp-sku" value="' + esc(it.sku) + '" placeholder="SKU"></td>' +
+          '<td><input type="text" class="sp-wh" value="' + esc((it.warehouses || []).join('，')) + '" placeholder="如 LAX，SFO"></td>' +
+          '<td><button type="button" class="btn sm ghost" data-act="sp-del" data-row="' + i + '">删除</button></td></tr>';
+      }).join('') + '</tbody></table>';
+    $$('[data-act="sp-del"]', host).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var i = Number(btn.getAttribute('data-row'));
+        var cur = (runtime.special && runtime.special.items) || [];
+        cur.splice(i, 1);
+        renderSpecial();
+        toast('已删除该行，点「保存清单」后生效', 'warn');
+      });
+    });
+  }
+  function saveSpecial() {
+    var host = $('#specialHost'); if (!host) return;
+    var items = [];
+    $$('tbody tr', host).forEach(function (tr) {
+      var skuEl = $('.sp-sku', tr), whEl = $('.sp-wh', tr);
+      if (!skuEl || !whEl) return;
+      var sku = skuEl.value.trim(), whs = splitWarehouses(whEl.value);
+      if (!sku && !whs.length) return;
+      items.push({ sku: sku, warehouses: whs });
+    });
+    if (items.some(function (x) { return !x.sku; })) { toast('存在 SKU 为空的行，请补全后再保存', 'warn'); return; }
+    if (items.some(function (x) { return !x.warehouses.length; })) { toast('存在未填指定仓的行，请补全后再保存', 'warn'); return; }
+    apiPost('/alloc/api/special-demand', { items: items }).then(function (j) {
+      if (!j || j.ok === false) throw new Error((j && j.msg) || '保存失败');
+      runtime.special = {
+        ok: true, items: j.items || [], count: j.count || 0,
+        demand_sig: j.demand_sig || '', cleared: false,
+        clear_reason: '', updated_at: j.updated_at || ''
+      };
+      runtime.specialMap = A.buildSpecialMap(runtime.special.items);
+      renderSpecial();
+      emit('transfer_special_save', { sku_count: runtime.special.items.length });
+      toast('特殊需求清单已保存（服务端共享）', 'ok');
+    }).catch(function (e) {
+      if (e && e.code === 409) {
+        toast(e.message || '需求表已更新，请刷新后重新维护', 'warn');
+        loadBootstrap();
+      } else {
+        toast('保存失败：' + ((e && e.message) || e), 'err');
+      }
+    });
   }
 
   function renderReady() {
@@ -269,18 +359,23 @@
   function compute() {
     if (runtime.computing) return;
     runtime.computing = true; $('#btnCalc').disabled = true;
-    emit('transfer_calc_click', { demand: runtime.demand.length, stock: runtime.stock.length, dims: runtime.dims.length });
+    var specialMap = runtime.specialMap || A.buildSpecialMap((runtime.special && runtime.special.items) || []);
+    emit('transfer_calc_click', { demand: runtime.demand.length, stock: runtime.stock.length,
+      dims: runtime.dims.length, special_sku: Object.keys(specialMap).length });
     var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
 
     Promise.resolve().then(function () {
       setProgress('正在校验数据…', 12);
-      var demand = applyManualToDemand();
+      var demand = applyManualToDemand().map(function (d) {
+        var ws = specialMap[d.sku] || [];
+        return Object.assign({}, d, { special_warehouses: ws, special_restricted: ws.length > 0 });
+      });
       var val = A.validateData(demand, runtime.stock, runtime.dims);
       if (!val.valid) { runtime.validationErrors = val.errors; throw new Error('VALIDATION'); }
 
       setProgress('正在按安全库存选仓…', 28);
       var stockBySku = A.buildStockBySku(runtime.stock);
-      var lines = A.selectWarehouse(demand, stockBySku);
+      var lines = A.selectWarehouse(demand, stockBySku, specialMap);
 
       setProgress('正在按转单组归并…', 44);
       var dimBySku = A.buildDimBySku(runtime.dims);
@@ -322,7 +417,8 @@
         batch_id: batch, demand: demand, lines: lines, cars: allCars,
         gaps: gaps, summary: summary, params: JSON.parse(JSON.stringify(state.params)),
         opt: opt, calc_at: new Date().toISOString(), dimBySku: dimBySku,
-        splitResults: splitResults
+        splitResults: splitResults,
+        special: runtime.special, specialMap: specialMap
       };
       return runtime.result;
     }).then(function (res) {
@@ -389,7 +485,8 @@
     $('#conclusion').innerHTML =
       '共需 <b>' + s.demandQty + '</b> 件 · 共 <b>' + s.carCount + '</b> 车 · 账面达标 <b class="good">' + s.bookReachedCars + '</b> 车 · ' +
       '缺货 <b class="bad">' + s.gapItems + '</b> 项 · 装不下 <b class="bad">' + s.unplacedItems + '</b> 项 · ' +
-      '动用安全库存 <b class="warn-t">' + s.safetyUsedRows + '</b> 行';
+      '动用安全库存 <b class="warn-t">' + s.safetyUsedRows + '</b> 行 · ' +
+      '特殊需求 <b>' + (s.specialRestrictedRows || 0) + '</b> SKU';
 
     // 按仓折叠
     var byWh = {};
@@ -455,8 +552,8 @@
     var sg = g.stockGap, up = g.unplaced;
     var html = '<h3>块1 · 库存缺口（需求 − 硬可分配，扣 5 件底库存）</h3>';
     html += sg.length ? gapTable([
-      ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口'],
-    ], sg.map(function (x) { return [x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty]; })) : '<p class="good">暂无库存缺口</p>';
+      ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口', '原因'],
+    ], sg.map(function (x) { return [x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty, x.reason || '']; })) : '<p class="good">暂无库存缺口</p>';
     html += '<h3>块2 · 装箱未装下 / 安全库存不可用</h3>';
     html += up.length ? gapTable([['出货仓', 'SKU', '数量', '原因']],
       up.map(function (x) { return [x.warehouse_code || '—', x.sku, x.qty, x.reason]; })) : '<p class="good">暂无未装车项</p>';
@@ -479,6 +576,8 @@
       ['载重硬上限', c.PAYLOAD_LB + ' lb', '团队默认'],
       ['转单表版本', esc((runtime.bootstrap && runtime.bootstrap.transfer_version) || '—'), '分组键(转单组,目的仓)'],
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
+      ['特殊需求指定仓', ((res.special && res.special.count) || 0) + ' SKU',
+        '需求表更新后自动清空；指定仓不足只记缺口不换仓'],
       ['计算时间', esc(res.calc_at), '批次 ' + esc(res.batch_id)]
     ]);
   }
@@ -524,6 +623,15 @@
       });
     });
     $('#btnCalc').addEventListener('click', compute);
+    if ($('#btnSpecialAdd')) $('#btnSpecialAdd').addEventListener('click', function () {
+      var sp = runtime.special || (runtime.special = { items: [], count: 0, cleared: false });
+      sp.items = Array.isArray(sp.items) ? sp.items : [];
+      sp.items.push({ sku: '', warehouses: [] });
+      renderSpecial();
+      var inputs = $$('.sp-sku', $('#specialHost'));
+      if (inputs.length) inputs[inputs.length - 1].focus();
+    });
+    if ($('#btnSpecialSave')) $('#btnSpecialSave').addEventListener('click', saveSpecial);
     $('#btnReset').addEventListener('click', function () {
       if (!window.confirm('确定清空数据（含本地记忆）？')) return;
       localStorage.removeItem(LS_KEY);
@@ -577,7 +685,9 @@
         rows.push({
           '批次号': res.batch_id, '出货仓代码': c.warehouse_code, '出货仓名称': l.warehouse_name || '',
           '车号': c.truck_no, 'SKU': l.sku, '转单组ID(transfer_group_id)': l.transfer_group_id || '',
-          '主SKU(master_sku)': l.master_sku || l.sku, '原数量': n(l.demand_qty), '可用量': n(l.available_qty),
+          '主SKU(master_sku)': l.master_sku || l.sku,
+          '特殊需求指定仓(special_warehouses)': (l.special_warehouses || []).join('，'),
+          '原数量': n(l.demand_qty), '可用量': n(l.available_qty),
           '硬可分配量': n(l.allocatable_qty), '最终数量': A.utils.qtyOf(l),
           '库存缺口数量(gap_qty)': Math.max(0, n(l.gapQty)), '装箱未装下缺口(pack_short_qty)': 0, '人工优化削减数量(optimize_reduce_qty)': optimize,
           '单件体积m³': r2(n(l.unit_volume_m3)), '账面总体积m³': r2(A.utils.qtyOf(l) * n(l.unit_volume_m3)),
@@ -623,8 +733,8 @@
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), '凑车明细');
   }
   function buildGapSheet(wb, res) {
-    var g = res.gaps, aoa = [['块1 · 库存缺口'], ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口(gap_qty)']];
-    g.stockGap.forEach(function (x) { aoa.push([x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty]); });
+    var g = res.gaps, aoa = [['块1 · 库存缺口'], ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口(gap_qty)', '原因']];
+    g.stockGap.forEach(function (x) { aoa.push([x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty, x.reason || '']); });
     aoa.push([]); aoa.push(['块2 · 装箱未装下 / 安全库存不可用'], ['出货仓', 'SKU', '数量(pack_short_qty)', '原因']);
     g.unplaced.forEach(function (x) { aoa.push([x.warehouse_code || '—', x.sku, x.qty, x.reason]); });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '缺口清单');
@@ -647,6 +757,7 @@
       ['载重硬上限', c.PAYLOAD_LB + ' lb', '团队默认'],
       ['转单表版本', (runtime.bootstrap && runtime.bootstrap.transfer_version) || '—', ''],
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
+      ['特殊需求指定仓 SKU 数', (res.special && res.special.count) || 0, '需求表更新后自动清空；不足只记缺口不换仓'],
       ['第7点口径', '团队默认·待确认', '异形择优 / 跨仓拆单但每车单仓'],
       ['批次号', res.batch_id, ''], ['计算时间', res.calc_at, '']
     ];

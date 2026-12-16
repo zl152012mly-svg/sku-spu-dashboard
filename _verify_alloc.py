@@ -557,6 +557,93 @@ except Exception as e:
     ck('D-01~D-04', '数据源共享化断言执行异常', False, 'EXC %s' % e)
 
 # =====================================================================
+# E 系列（2026-12-16 特殊需求指定仓：多仓/不换仓/自动清空/鉴权）
+# =====================================================================
+try:
+    # E-01: 指定仓过滤——只在允许仓选，不允许仓有货也不取
+    r = run_node(
+        "var stock={A:[{sku:'A',warehouse_code:'LAX',available_qty:30},"
+        "{sku:'A',warehouse_code:'SFO',available_qty:20}]};"
+        "var sm=A.buildSpecialMap([{sku:'A',warehouses:['SFO']}]);"
+        "var lines=A.selectWarehouse([{sku:'A',demand_qty:10}],stock,sm);"
+        "console.log(JSON.stringify({keys:Object.keys(sm),wh:lines.map(function(x){return x.warehouse_code;}),"
+        "qty:lines.map(function(x){return x.final_qty;}),restricted:lines[0]&&lines[0].special_restricted}));"
+    )
+    ok = (r['keys'] == ['A'] and r['wh'] == ['SFO'] and r['qty'] == [10]
+          and r['restricted'] is True)
+    ck('E-01', '特殊需求只在指定仓选仓', ok, r)
+except Exception as e:
+    ck('E-01', '特殊需求只在指定仓选仓', False, 'EXC %s' % e)
+
+try:
+    # E-02: 指定仓无货/不足只记缺口、不回退其它仓
+    r = run_node(
+        "var stock={A:[{sku:'A',warehouse_code:'LAX',available_qty:30},"
+        "{sku:'A',warehouse_code:'SFO',available_qty:20}]};"
+        "var none=A.selectWarehouse([{sku:'A',demand_qty:10}],stock,"
+        "A.buildSpecialMap([{sku:'A',warehouses:['NYX']}]));"
+        "var short=A.selectWarehouse([{sku:'A',demand_qty:100}],stock,"
+        "A.buildSpecialMap([{sku:'A',warehouses:['SFO']}]));"
+        "console.log(JSON.stringify({none:none.map(function(x){return {r:x.reason||'',g:x.gapQty,w:x.warehouse_code};}),"
+        "short:short.map(function(x){return {r:x.reason||'',g:x.gapQty,w:x.warehouse_code,q:x.final_qty};})}));"
+    )
+    n0 = r['none'][0]
+    sh = r['short']
+    ok = (n0['r'] == '特殊需求指定仓无库存' and n0['g'] == 10
+          and all('LAX' != x['w'] for x in sh)
+          and any('SFO' == x['w'] and x['q'] == 15 for x in sh)
+          and any('不换仓' in x['r'] and x['g'] == 85 for x in sh))
+    ck('E-02', '指定仓无货/不足记缺口不换仓', ok, r)
+except Exception as e:
+    ck('E-02', '指定仓无货/不足记缺口不换仓', False, 'EXC %s' % e)
+
+try:
+    # E-03: API 读写/平台仓拒绝/需求表更新自动清空/管理员守卫
+    import app as main_app
+    import auth
+    import alloc_routes as AR
+    HDR = {'X-Auth-Token': auth.AUTH_TOKEN}
+    mem = {'rec': {}}
+    orig_load, orig_save, orig_sig = AR._special_load, AR._special_save, AR._demand_signature
+    AR._special_load = lambda: json.loads(json.dumps(mem['rec']))
+    def _mem_save(rec):
+        mem['rec'] = json.loads(json.dumps(rec))
+        return True
+    AR._special_save = _mem_save
+    AR._demand_signature = lambda: '需调拨需求表.xlsx|2026-12-16 10:00|0.10|5'
+    try:
+        c = main_app.app.test_client()
+        g0 = c.get('/alloc/api/special-demand', headers=HDR)
+        p1 = c.post('/alloc/api/special-demand', headers=HDR,
+                    data=json.dumps({'items': [{'sku': 'S1', 'warehouses': ['US-LAX', 'US-SFO']}]}),
+                    content_type='application/json')
+        g1 = c.get('/alloc/api/special-demand', headers=HDR)
+        pbad = c.post('/alloc/api/special-demand', headers=HDR,
+                      data=json.dumps({'items': [{'sku': 'S2', 'warehouses': ['KH-Wayfair-CG']}]}),
+                      content_type='application/json')
+        AR._demand_signature = lambda: '需调拨需求表.xlsx|2026-12-16 11:00|0.10|6'
+        g2 = c.get('/alloc/api/special-demand', headers=HDR)
+        anon = main_app.app.test_client().get('/alloc/api/special-demand').status_code
+        sub = main_app.app.test_client()
+        with sub.session_transaction() as sess:
+            sess['role'] = 'sub'
+        sub_code = sub.get('/alloc/api/special-demand').status_code
+        j1 = g1.get_json()
+        j2 = g2.get_json()
+        ok = (g0.status_code == 200 and p1.status_code == 200 and pbad.status_code == 400
+              and j1.get('count') == 1 and j1['items'][0]['warehouses'] == ['US-LAX', 'US-SFO']
+              and j2.get('cleared') is True and j2.get('count') == 0
+              and anon == 403 and sub_code == 403)
+        ck('E-03', '特殊需求API读写/清空/平台仓拒绝/守卫', ok,
+           {'get': g0.status_code, 'post': p1.status_code, 'bad': pbad.status_code,
+            'after_save': j1.get('count'), 'after_update': j2.get('count'),
+            'cleared': j2.get('cleared'), 'anon': anon, 'sub': sub_code})
+    finally:
+        AR._special_load, AR._special_save, AR._demand_signature = orig_load, orig_save, orig_sig
+except Exception as e:
+    ck('E-03', '特殊需求API读写/清空/平台仓拒绝/守卫', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:

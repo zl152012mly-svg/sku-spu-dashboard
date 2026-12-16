@@ -7,6 +7,7 @@
  *   硬底 5 不可动、软目标 10 优先; 逐仓独立不跨仓混装;
  *   E-07(账面<75且实装≥88)红色主标签 且 E-01(不足)黄色次标签，两步各自留痕;
  *   转单归并键=(transfer_group_id, dest_warehouse||'')，master 缺失按需求降序/SKU升序派生。
+ *   特殊需求：SKU 可指定多个允许仓；只在这些仓内选仓，不足记缺口、绝不换仓。
  * Node 可测: module.exports；浏览器: window.AllocAdapter。
  * ============================================================ */
 (function (root, factory) {
@@ -134,25 +135,62 @@
     };
   }
 
+  // ---------- 特殊需求指定仓：SKU → 允许仓列表 ----------
+  function whKey(w) { return String(w == null ? '' : w).trim().toLowerCase(); }
+  function buildSpecialMap(items) {
+    var m = {};
+    (items || []).forEach(function (it) {
+      if (!it || !it.sku) return;
+      var sku = String(it.sku).trim();
+      if (!sku) return;
+      var whs = it.warehouses;
+      if (typeof whs === 'string') whs = [whs];
+      if (!Array.isArray(whs)) whs = [];
+      var clean = [];
+      whs.forEach(function (w) {
+        var s = String(w == null ? '' : w).trim();
+        if (s && clean.indexOf(s) < 0) clean.push(s);
+      });
+      if (!clean.length) return;
+      if (!m[sku]) m[sku] = clean;
+      else clean.forEach(function (s) { if (m[sku].indexOf(s) < 0) m[sku].push(s); });
+    });
+    return m;
+  }
+  function allowedWarehouses(d, specialMap) {
+    var raw = (specialMap && specialMap[d.sku]) || d.special_warehouses || [];
+    if (typeof raw === 'string') raw = [raw];
+    if (!Array.isArray(raw) || !raw.length) return null;   // null = 不限制
+    var keys = {};
+    raw.forEach(function (w) { keys[whKey(w)] = true; });
+    return { raw: raw, keys: keys };
+  }
+
   // ---------- F-04: 选仓（团队默认：单 SKU 优先可用量最充足仓整单满足，不足按可用量降序拆仓，同量仓码升序）----------
   // stockBySku: { sku: [{warehouse_code, warehouse_name, available_qty, ...}] }
+  // specialMap: { sku: [允许仓...] }（特殊需求；指定仓不足只记缺口，不换仓）
   // 返回 [{sku, warehouse_code, ..., demand_qty, final_qty, ...allocated字段}] 逐仓独立
-  function selectWarehouse(demandRows, stockBySku) {
+  function selectWarehouse(demandRows, stockBySku, specialMap) {
     var lines = [];
     (demandRows || []).forEach(function (d) {
       var sku = String(d.sku || '');
       var dq = Math.max(0, Math.floor(num(d.demand_qty)));
+      var allow = allowedWarehouses(d, specialMap);
       var offers = (stockBySku[sku] || []).slice().sort(function (a, b) {
         var ha = Math.max(num(a.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
         var hb = Math.max(num(b.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
         return (hb - ha) || String(a.warehouse_code).localeCompare(String(b.warehouse_code));
       });
+      // 指定仓过滤放在排序之后：只在允许仓内按可用量降序；绝不回退到其它仓。
+      if (allow) offers = offers.filter(function (o) { return !!allow.keys[whKey(o.warehouse_code)]; });
       var remaining = dq;
-      if (!offers.length) { // 完全无货：0 分配行，进缺口
+      if (!offers.length) { // 完全无货 / 指定仓无货：0 分配行，进缺口
         lines.push(Object.assign({}, d, {
           sku: sku, warehouse_code: '', warehouse_name: '', available_qty: 0,
           demand_qty: dq, final_qty: 0, gapQty: dq, usedSafetyBuffer: false,
-          safetyStockUsed: '否', status: '未装车', reason: '无库存记录'
+          safetyStockUsed: '否', status: '未装车',
+          reason: allow ? '特殊需求指定仓无库存' : '无库存记录',
+          special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
         }));
         return;
       }
@@ -173,17 +211,21 @@
           gapQty: a.gapQty,
           usedSafetyBuffer: a.usedSafetyBuffer,
           safetyStockUsed: a.safetyStockUsed,
-          status: a.allocated > 0 ? '待凑车' : '未装车'
+          status: a.allocated > 0 ? '待凑车' : '未装车',
+          special_restricted: !!allow,
+          special_warehouses: allow ? allow.raw : []
         });
         lines.push(line);
         remaining = Math.max(0, remaining - a.allocated);
       });
-      if (remaining > 0) { // 仍未满足的缺口（所有仓都用尽后）
+      if (remaining > 0) { // 仍未满足的缺口（允许仓都用尽后；特殊需求不换仓）
         lines.push(Object.assign({}, d, {
           sku: sku, warehouse_code: '', available_qty: 0,
           demand_qty: dq, final_qty: 0, gapQty: remaining,
           usedSafetyBuffer: false, safetyStockUsed: '否',
-          status: '未装车', reason: '全仓可分配不足'
+          status: '未装车',
+          reason: allow ? '特殊需求指定仓可分配不足（不换仓）' : '全仓可分配不足',
+          special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
         }));
       }
     });
@@ -492,11 +534,15 @@
         stockGap.push({
           warehouse_code: l.warehouse_code, sku: l.sku,
           demand_qty: num(l.demand_qty), hardAvail: num(l.allocatable_qty),
-          gap_qty: num(l.gapQty)
+          gap_qty: num(l.gapQty),
+          reason: l.reason || '', special_restricted: !!l.special_restricted,
+          special_warehouses: l.special_warehouses || []
         });
       }
       if (num(l.final_qty) === 0 && qtyOf(l) === 0) {
-        unplaced.push({ warehouse_code: l.warehouse_code, sku: l.sku, reason: l.reason || '安全库存不可用/无货', qty: num(l.demand_qty) });
+        unplaced.push({ warehouse_code: l.warehouse_code, sku: l.sku, reason: l.reason || '安全库存不可用/无货',
+                        qty: num(l.demand_qty), special_restricted: !!l.special_restricted,
+                        special_warehouses: l.special_warehouses || [] });
       }
     });
     (splitResults || []).forEach(function (sr) {
@@ -521,7 +567,11 @@
       underMinCars: (allCars || []).length - reached,
       gapItems: gaps.stockGap.length,
       unplacedItems: gaps.unplaced.length,
-      safetyUsedRows: sum(demandRows, function (d) { return d.usedSafetyBuffer ? 1 : 0; })
+      safetyUsedRows: sum(demandRows, function (d) { return d.usedSafetyBuffer ? 1 : 0; }),
+      specialRestrictedRows: sum(demandRows, function (d) {
+        var w = d.special_warehouses;
+        return (Array.isArray(w) ? w.length : (w ? 1 : 0)) ? 1 : 0;
+      })
     };
   }
 
@@ -575,7 +625,8 @@
     buildTransferIndex: buildTransferIndex, groupKey: groupKey, mergeForTruck: mergeForTruck,
     toEngineRows: toEngineRows, splitOverTruck: splitOverTruck, tailCarMerge: tailCarMerge,
     collectGaps: collectGaps, summary: summary, validateData: validateData,
-    buildStockBySku: buildStockBySku, buildDimBySku: buildDimBySku, applyOptimize: applyOptimize,
+    buildStockBySku: buildStockBySku, buildDimBySku: buildDimBySku, buildSpecialMap: buildSpecialMap,
+    applyOptimize: applyOptimize,
     utils: { num: num, r2: r2, sum: sum, qtyOf: qtyOf, cloneLine: cloneLine }
   };
 });
