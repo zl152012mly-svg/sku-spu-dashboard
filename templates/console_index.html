@@ -63,6 +63,9 @@
         <span class="ico">🎨</span><span>新色上架跟进</span>
       </div>
       {% if is_admin %}
+      <div class="nav-item" data-view="alloc" data-src="/alloc/?embed=1&v={{ ASSET_VER }}" onclick="go(this)">
+        <span class="ico">🚚</span><span>调拨凑车</span>
+      </div>
       <div class="nav-item" data-view="dm" data-src="/na/?view=dm&embed=1&v={{ ASSET_VER }}" onclick="go(this)">
         <span class="ico">⚙️</span><span>系统设置</span>
       </div>
@@ -91,7 +94,7 @@ var pendingSrc = '', navStart = 0, slowTimer = null, hideTimer = null;
 var frameMap = {};               // view -> iframe；创建后一直保活，切走不销毁
 var activeView = frame ? (frame.getAttribute('data-initial-view') || '') : '';
 if (frame && activeView) {
-  frame.setAttribute('data-view', activeView);   // 运行时补齐，模板文本里仍只有 5 个导航 data-view
+  frame.setAttribute('data-view', activeView);   // 运行时补齐，模板文本里仍有 6 个导航 data-view（含 admin-only 的 alloc）
   frame.setAttribute('data-src', frame.getAttribute('src') || '');
   frameMap[activeView] = frame;
 }

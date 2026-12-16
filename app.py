@@ -146,6 +146,12 @@ _ASSET_FILES = (
     'static/app.js',
     'static/style.css',
     'redline_app/index.html',
+    # 调拨凑车模块（第 6 模块）：新增前端文件纳入版本哈希，避免口径更新后浏览器命中旧缓存
+    'alloc_app/index.html',
+    'static/loadcalc_engine.js',
+    'static/loadcalc_worker.js',
+    'static/alloc_adapter.js',
+    'static/alloc_app.js',
 )
 
 
@@ -206,6 +212,19 @@ except Exception as _rl_e:  # 子系统异常不得拖垮主站
     REDLINE_IMPORT_ERROR = '%s: %s' % (type(_rl_e).__name__, _rl_e)
     print('[app] 红线价监控模块注册失败：%s' % REDLINE_IMPORT_ERROR)
     print(_rl_tb.format_exc()[-1200:])
+
+# ---------- 调拨凑车模块：蓝图挂载 /alloc（第 6 模块） ----------
+try:
+    from alloc_routes import bp as alloc_bp
+    app.register_blueprint(alloc_bp)
+    ALLOC_ENABLED = True
+    ALLOC_IMPORT_ERROR = None
+except Exception as _al_e:  # 子系统异常不得拖垮主站
+    import traceback as _al_tb
+    ALLOC_ENABLED = False
+    ALLOC_IMPORT_ERROR = '%s: %s' % (type(_al_e).__name__, _al_e)
+    print('[app] 调拨凑车模块注册失败：%s' % ALLOC_IMPORT_ERROR)
+    print(_al_tb.format_exc()[-1200:])
 
 
 @app.errorhandler(Exception)

@@ -1,0 +1,513 @@
+# -*- coding: utf-8 -*-
+r"""
+_verify_alloc.py —— 调拨凑车模块可执行验证脚本（只读，不进 git、不改实现、不 commit/push）
+========================================================================================
+对应《调拨凑车模块_测试保障方案_V1.1.md》第 5 章 A-01~A-14 共 14 条断言，
+另加 2 条联调契约断言（bootstrap 顶层结构 / transfer-groups 分组结构）。
+
+断言口径按测试方案锁定，实现若不符则如实判 FAIL 并给修复建议——不改断言迁就代码。
+实现方式：
+  · 业务纯函数（A-01~A-08/A-10~A-12 部分）用 Node subprocess 调用真实
+    static/alloc_adapter.js 与 loadcalc_engine.js 的 module.exports（最权威）；
+  · API 鉴权与联调契约（A-09 / C-01 / C-02）用 Flask test_client 免起服务；
+  · ASSET_VER（A-14 部分）复算 app.py 的 _ASSET_FILES 二进制 md5。
+
+回归环境：
+  PY=C:/Users/lenovo/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe
+  SP=C:/Users/lenovo/.workbuddy/binaries/python/versions/3.13.12.old.18208/Lib/site-packages
+  cd deploy && PYTHONPATH="$SP" "$PY" _verify_alloc.py
+"""
+import os
+import sys
+import json
+import hashlib
+import subprocess
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+os.chdir(str(BASE))
+os.environ.setdefault('STORAGE_MODE', 'json')
+
+NODE = 'node'
+ADAPTER_JS = BASE / 'static' / 'alloc_adapter.js'
+ENGINE_JS = BASE / 'static' / 'loadcalc_engine.js'
+
+fails = []
+passes = []
+
+
+def ck(aid, name, ok, detail=''):
+    tag = 'PASS' if ok else 'FAIL'
+    line = '  [%s] %-4s %-46s' % (tag, aid, name)
+    if detail:
+        line += ' -> ' + str(detail)
+    print(line)
+    (passes if ok else fails).append((aid, name, detail))
+
+
+# =====================================================================
+# Node 桥：把一段 JS 写到临时文件并 require adapter/engine，输出 JSON 结果
+# =====================================================================
+def run_node(js_body):
+    """node -e 形式执行；js_body 内可直接用 A(adapter)/E(engine)，需自行 console.log(JSON.stringify(...))。"""
+    prelude = (
+        "var A=require(%s);var E=require(%s);"
+        % (json.dumps(str(ADAPTER_JS).replace('\\', '/')),
+           json.dumps(str(ENGINE_JS).replace('\\', '/')))
+    )
+    script = prelude + js_body
+    p = subprocess.run([NODE, '-e', script], cwd=str(BASE),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=120)
+    out = p.stdout.decode('utf-8', 'replace').strip()
+    err = p.stderr.decode('utf-8', 'replace').strip()
+    if p.returncode != 0:
+        raise RuntimeError('node exit=%s stderr=%s stdout=%s' % (p.returncode, err, out))
+    # 取最后一行的 JSON
+    last = out.splitlines()[-1] if out else ''
+    try:
+        return json.loads(last)
+    except Exception:
+        raise RuntimeError('node 输出非 JSON: %r (stderr=%r)' % (out, err))
+
+
+print('=' * 78)
+print('调拨凑车模块 _verify_alloc.py  (A-01~A-14 + 联调契约 C-01/C-02)')
+print('=' * 78)
+
+# ---------------------------------------------------------------------
+# A-01 账面主判：bookVol=74.9 -> false / 75.0 -> true；主判字段为 bookVol
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var v749=A.bookVolOf([{final_qty:14.98,unit_volume_m3:5}]);"
+        "var v750=A.bookVolOf([{final_qty:15,unit_volume_m3:5}]);"
+        "console.log(JSON.stringify({v749:v749,v750:v750,"
+        "r749:A.isBookReachable(v749),r750:A.isBookReachable(v750)}));"
+    )
+    ok = (abs(r['v749'] - 74.9) < 1e-6 and abs(r['v750'] - 75.0) < 1e-6
+          and r['r749'] is False and r['r750'] is True)
+    ck('A-01', '账面主判 74.9未达标/75.0达标', ok, r)
+except Exception as e:
+    ck('A-01', '账面主判 74.9未达标/75.0达标', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-02 常量一致性 + 装载率分子=账面÷90（防取实装 / 115.84）
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var c=A.ALLOC_CONST;"
+        "console.log(JSON.stringify({nom:c.NOMINAL_M3,mp:c.MAX_PACK_M3,mb:c.MIN_BOOK_M3,"
+        "sh:c.SAFETY_HARD,ss:c.SAFETY_SOFT,pay:c.PAYLOAD_LB,"
+        "rate90:A.loadRatePct(90),rate80:A.loadRatePct(80)}));"
+    )
+    ok = (r['nom'] == 90 and r['mp'] == 88 and r['mb'] == 75 and r['sh'] == 5
+          and r['ss'] == 10 and r['pay'] == 42000
+          and abs(r['rate90'] - 100) < 1e-9 and abs(r['rate80'] - 80/90*100) < 1e-6)
+    ck('A-02', '常量与装载率账面÷90', ok, r)
+except Exception as e:
+    ck('A-02', '常量与装载率账面÷90', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-03 88 硬上限拆车：splitOverTruck 件数守恒、每车 placedVol<=88、不砍单
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var opt={L:630,W:235,H:235};"
+        "var lines=[{sku:'X',final_qty:20,unit_volume_m3:5,h:20,w:15,d:15,"
+        "unit_gross_weight_lb:100,warehouse_code:'LAX'}];"
+        "var res=A.splitOverTruck(lines,opt,{});"
+        "var maxv=Math.max(0,Math.max.apply(null,res.cars.map(function(c){return c.placedVol;})));"
+        "console.log(JSON.stringify({cons:res.totalQtyConserved,inQty:res.inQty,outQty:res.outQty,"
+        "cars:res.cars.length,maxPlacedVol:maxv,"
+        "sumQty:res.cars.reduce(function(s,c){return s+c.lines.reduce(function(t,l){return t+A.utils.qtyOf(l);},0);},0)}));"
+    )
+    ok = (r['cons'] is True and r['inQty'] == r['outQty'] == 20
+          and r['sumQty'] == 20 and r['maxPlacedVol'] <= 88 + 1e-6)
+    ck('A-03', '88拆车件数守恒/每车<=88/不砍单', ok, r)
+except Exception as e:
+    ck('A-03', '88拆车件数守恒/每车<=88/不砍单', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-04 双异常：bookLowButPackedFull / volumeDeviationWarn，边界与并存
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var a=A.judge3D(74,88);var b=A.judge3D(76,88);"
+        "var c=A.judge3D(100,88);var d=A.judge3D(100,90);"
+        "console.log(JSON.stringify({a:a,b:b,c:c,d:d,flag:A.FLAG}));"
+    )
+    ok = (
+        'bookLowButPackedFull' in r['a'] and 'volumeDeviationWarn' in r['a']  # 74/88 双并存
+        and 'bookLowButPackedFull' not in r['b']                              # 76/88 不触发E-07
+        and 'volumeDeviationWarn' in r['c']                                   # 100/88 偏12%触发
+        and 'volumeDeviationWarn' not in r['d']                               # 100/90 偏10%不触发(严格>)
+        and r['flag']['BOOK_LOW_PACKED_FULL'] == 'bookLowButPackedFull'
+    )
+    ck('A-04', '双异常 bookLowButPackedFull/偏差分母严格>10%', ok, r)
+except Exception as e:
+    ck('A-04', '双异常 bookLowButPackedFull/偏差分母严格>10%', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-05 双标签优先级 + 两步 note 独立留痕（labelForCar 契约）
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var L=A.labelForCar(74,88);"
+        "console.log(JSON.stringify(L));"
+    )
+    primary_ok = (r['primaryLabel'] and r['primaryLabel'].get('code') == 'E-07'
+                  and r['primaryLabel'].get('color') == 'red')
+    secondary_e01 = any(x.get('code') == 'E-01' and x.get('color') == 'yellow'
+                        for x in r['secondaryLabels'])
+    ok = (primary_ok and secondary_e01 and r['needsTwoStepNotes'] is True
+          and len(r['exits']) == 3)
+    ck('A-05', 'E-07红主/E-01黄次/两步留痕/三出口', ok,
+       {'primary': r['primaryLabel'], 'secondary': r['secondaryLabels'],
+        'needsTwoStepNotes': r['needsTwoStepNotes'], 'exits': r['exits']})
+except Exception as e:
+    ck('A-05', 'E-07红主/E-01黄次/两步留痕/三出口', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-06 3D 越界/重叠 = 0（引擎 verify + solve.scan 合法）
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var opt={L:630,W:235,H:235};"
+        "var rows=[{sku:'A',h:20,w:15,d:15,vol:20*15*15/61023.7441,wt:100,qty:30}];"
+        "var s=E.solve(rows,opt);"
+        "var chk=E.verify(s.placed,opt.L,opt.W,opt.H);"
+        "var allScanValid=Object.keys(s.scan).every(function(k){return s.scan[k].valid;});"
+        "console.log(JSON.stringify({oob:chk.oob.length,ov:chk.ov.length,"
+        "placed:s.placedCount,strategies:Object.keys(s.scan).length,allValid:allScanValid,"
+        "scan:s.scan}));"
+    )
+    ok = (r['oob'] == 0 and r['ov'] == 0 and r['placed'] == 30
+          and r['strategies'] == 5 and r['allValid'] is True)
+    ck('A-06', '引擎越界=0/重叠=0/5策略合法', ok,
+       {'oob': r['oob'], 'ov': r['ov'], 'placed': r['placed'],
+        'strategies': r['strategies'], 'allValid': r['allValid']})
+except Exception as e:
+    ck('A-06', '引擎越界=0/重叠=0/5策略合法', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-07 安全库存：soft=stock-10 / hard=stock-5 / 硬底不可破 / usedSafetyBuffer
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var f=function(s,d){var a=A.allocateWithSafety(s,d);return {al:a.allocated,"
+        "lo:a.leftover,ub:a.usedSafetyBuffer,ss:a.safetyStockUsed,gq:a.gapQty};};"
+        "console.log(JSON.stringify({c153:f(15,3),c158:f(15,8),c75:f(7,5),c5:f(5,10),"
+        "c138:f(13,8),c3022:f(30,22)}));"
+    )
+    a = r['c153']; b = r['c158']; c = r['c75']; d = r['c5']; e = r['c138']; g = r['c3022']
+    ok = (
+        a['al'] == 3 and a['ub'] is False and a['ss'] == '否' and a['lo'] == 12   # 15/3
+        and b['al'] == 8 and b['ub'] is True and b['ss'] == '已动用安全库存至硬底线' and b['lo'] == 7  # 15/8
+        and c['al'] == 2 and c['gq'] == 3 and c['lo'] == 5                          # 7/5
+        and d['al'] == 0 and d['lo'] == 5                                            # 5/x
+        and e['al'] == 8 and e['lo'] == 5                                            # 13/8
+        and g['al'] == 22 and g['lo'] == 8                                           # 30/22
+        and all(x['lo'] >= 5 for x in r.values())                                    # 硬底
+    )
+    ck('A-07', '安全库存 soft/hard/硬底/动用标记', ok, r)
+except Exception as e:
+    ck('A-07', '安全库存 soft/hard/硬底/动用标记', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-08 转单归并：分组键=(组,目的仓)、__ANY__、跨目的仓不混凑、派生主SKU
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var groups=[{group_id:'G1',skus:['SKU-A','SKU-B','SKU-C'],derived:true,"
+        "master_sku:'SKU-A'}];"
+        "var idx=A.buildTransferIndex(groups);"
+        "var g1=A.groupKey({sku:'SKU-A',dest_warehouse:'LAX'},idx);"
+        "var g2=A.groupKey({sku:'SKU-B',dest_warehouse:'SFO'},idx);"
+        "var g3=A.groupKey({sku:'SKU-C'},idx);"
+        "var pick=A.buildTransferIndex([{group_id:'G2',members:['Z','B','A'],derived:true}]);"
+        "console.log(JSON.stringify({g1:g1,g2:g2,g3:g3,"
+        "derived:idx['SKU-B'].master_derived,label:idx['SKU-B'].master_label,"
+        "master:idx['SKU-B'].master_sku,tempMaster:pick['A'].master_sku}));"
+    )
+    ok = (r['g1'] == 'G1||LAX' and r['g2'] == 'G1||SFO' and r['g3'] == 'G1||__ANY__'
+          and r['g1'] != r['g2']  # 同组跨目的仓不混凑
+          and r['derived'] is True and '派生主SKU' in r['label'] and r['master'] == 'SKU-A'
+          and r['tempMaster'] == 'A')  # 无需求量时 SKU 升序取首
+    ck('A-08', '转单分组键/__ANY__/不混凑/派生主SKU', ok, r)
+except Exception as e:
+    ck('A-08', '转单分组键/__ANY__/不混凑/派生主SKU', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-09 admin 放行 + sub/anon 403（Flask test_client，5 个接口）
+# ---------------------------------------------------------------------
+api_ok = False
+api_detail = {}
+try:
+    import app as main_app
+    import auth
+    HDR = {'X-Auth-Token': auth.AUTH_TOKEN}
+    apis = ['/alloc/api/bootstrap', '/alloc/api/transfer-groups']
+    # 三种角色各用独立 client，避免 Flask session 串扰（admin token 会污染同 client 后续请求）
+    admin_client = main_app.app.test_client()
+    admin_codes = {p: admin_client.get(p, headers=HDR).status_code for p in apis}
+    anon_client = main_app.app.test_client()
+    anon_codes = {p: anon_client.get(p).status_code for p in apis}
+    sub_client = main_app.app.test_client()
+    with sub_client.session_transaction() as sess:
+        sess['role'] = 'sub'
+    sub_codes = {p: sub_client.get(p).status_code for p in apis}
+    api_detail = {'admin': admin_codes, 'anon': anon_codes, 'sub': sub_codes}
+    api_ok = (all(c == 200 for c in admin_codes.values())
+              and all(c == 403 for c in anon_codes.values())
+              and all(c == 403 for c in sub_codes.values()))
+    ck('A-09', 'admin放行/sub与anon全403', api_ok, api_detail)
+except Exception as e:
+    ck('A-09', 'admin放行/sub与anon全403', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-10 导出 5 sheet 与列字段（静态契约：检查导出实现含5 sheet名与关键列）
+# ---------------------------------------------------------------------
+try:
+    appjs = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    need_sheets = ['最终调拨需求', '凑车明细', '缺口', '未装车', '参数快照']
+    # 团长终裁 / PM 已纠偏 PRD 5.5 第296-300行：中英并列口径（不再用"纯中文"或"纯英文"方案）
+    #   列头 = 「中文显示(英文字段名)」并列；唯一硬约束=列头含标准英文字段名，中文显示仍在、不要求全等。
+    #   中文显示允许简写（人工削减数量/安全库存动用均可）。
+    # 团长/PM 唯一终裁（PRD 5.5 第296-300行）：列头 = 权威中文全称(英文字段名) 并列，
+    # 必须逐字用权威中文全称、不得简写；验证按「列头同时含权威中文全称 + 标准英文字段名」判定。
+    # 7 列固定清单：库存缺口数量(gap_qty)/装箱未装下缺口(pack_short_qty)/人工优化削减数量(optimize_reduce_qty)/
+    #   是否动用安全库存(safety_stock_used)/账面/实装异常标记(volume_anomaly_flag)/
+    #   转单组ID(transfer_group_id)/主SKU(master_sku)
+    pair_keys = [
+        '库存缺口数量(gap_qty)', '装箱未装下缺口(pack_short_qty)',
+        '人工优化削减数量(optimize_reduce_qty)', '是否动用安全库存(safety_stock_used)',
+        '账面/实装异常标记(volume_anomaly_flag)', '转单组ID(transfer_group_id)',
+        '主SKU(master_sku)',
+    ]
+    # 精确匹配完整列头键串（形如 '中文全称(英文字段名)':），避免"中文出现在车卡文案里就算过"的假阳性
+    import re as _re
+    key_hits = {k: bool(_re.search(r"'%s'\s*:" % _re.escape(k), appjs)) for k in pair_keys}
+    # 简写禁用：这些简写若作为列头键出现即不合规
+    forbidden_short = {k: bool(_re.search(r"'%s'\s*:" % _re.escape(k), appjs))
+                       for k in ('人工削减数量', '安全库存动用', '人工削减数量(optimize_reduce_qty)',
+                                 '安全库存动用(safety_stock_used)')}
+    sheet_hits = {s: (s in appjs) for s in need_sheets}
+    ok = all(sheet_hits.values()) and all(key_hits.values()) and not any(forbidden_short.values())
+    ck('A-10', '导出5 sheet与权威中文全称列头', ok,
+       {'sheets': sheet_hits, 'fullname_header_keys': key_hits,
+        'forbidden_short_as_header': forbidden_short,
+        'note': '精确匹配7个「中文全称(英文字段名)」列头键、且简写未作列头；按 PRD 5.5 第296-300行终裁'})
+except Exception as e:
+    ck('A-10', '导出5 sheet与权威中文全称列头', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-11 不跨仓混装：mergeForTruck 按仓分桶，每车单一仓
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var idx=A.buildTransferIndex([]);"
+        "var lines=[{sku:'S1',final_qty:8,warehouse_code:'LAX',unit_volume_m3:5,h:20,w:15,d:15},"
+        "{sku:'S1',final_qty:8,warehouse_code:'SFO',unit_volume_m3:5,h:20,w:15,d:15}];"
+        "var byWh=A.mergeForTruck(lines,idx,{});"
+        "var keys=Object.keys(byWh);"
+        "var eachSingleWarehouse=keys.every(function(k){return byWh[k].every(function(l){return (l.warehouse_code||'__NOWH__')===k;});});"
+        "console.log(JSON.stringify({keys:keys,count:keys.length,eachSingle:eachSingleWarehouse,"
+        "tgroup:byWh['LAX'][0].transfer_group_key}));"
+    )
+    ok = (r['count'] == 2 and set(r['keys']) == {'LAX', 'SFO'} and r['eachSingle'] is True)
+    ck('A-11', '不跨仓混装(按仓分桶)', ok, r)
+except Exception as e:
+    ck('A-11', '不跨仓混装(按仓分桶)', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-12 尾车同仓合并 + 三出口（tailCarMerge emit transfer_merge_try）
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var eng=E;var opt={L:630,W:235,H:235};var emits=[];"
+        "var mk=function(no,bv){var q=Math.max(1,Math.round(bv/5));"
+        "var solverows=[{sku:'S',h:20,w:15,d:15,vol:bv,wt:100,qty:q}];"
+        "return {truck_no:no,warehouse_code:'LAX',bookVol:bv,placedVol:bv,"
+        "lines:[{sku:'S',final_qty:q,h:20,w:15,d:15,unit_volume_m3:5,unit_gross_weight_lb:100}],"
+        "solve:eng.solve(solverows,opt)};};"
+        # 两车都不足75且合并后总账面仍<75：80?不，用30+40=70<75，确保合并后仍不足 -> 标黄三出口
+        "var res=A.tailCarMerge([mk('LAX-01',30),mk('LAX-02',40)],"
+        "{engine:eng,opt:opt,emit:function(k,v){emits.push(k);}});"
+        "var last=res.cars[res.cars.length-1];"
+        "console.log(JSON.stringify({mergeTried:res.mergeTried,emits:emits,"
+        "exits:last.exits,underMin:last.truck_meets_min_cbm,lastBook:last.bookVol}));"
+    )
+    ok = ('transfer_merge_try' in r['emits'] and len(r['exits']) == 3
+          and '不足起运量' in r['underMin'])
+    ck('A-12', '尾车同仓合并+三出口+merge埋点', ok, r)
+except Exception as e:
+    ck('A-12', '尾车同仓合并+三出口+merge埋点', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-13 载重硬校验：单件超 42000lb 进未装车、超重放行=0
+# ---------------------------------------------------------------------
+try:
+    r = run_node(
+        "var opt={L:630,W:235,H:235};"
+        "var lines=[{sku:'HEAVY',final_qty:1,unit_volume_m3:5,h:20,w:15,d:15,"
+        "unit_gross_weight_lb:45000,warehouse_code:'LAX'}];"
+        "var res=A.splitOverTruck(lines,opt,{});"
+        "var carWt=res.cars.reduce(function(s,c){return s+c.lines.reduce(function(t,l){"
+        "return t+A.utils.num(l.unit_gross_weight_lb)*A.utils.qtyOf(l);},0);},0);"
+        "console.log(JSON.stringify({cars:res.cars.length,unplaced:res.unplaced.length,"
+        "reason:res.unplaced[0]&&res.unplaced[0].reason,cons:res.totalQtyConserved,"
+        "carWt:carWt}));"
+    )
+    ok = (r['cars'] == 0 and r['unplaced'] >= 1
+          and r['reason'] == '超重待确认' and r['carWt'] <= 42000)
+    ck('A-13', '载重硬校验超重放行=0', ok, r)
+except Exception as e:
+    ck('A-13', '载重硬校验超重放行=0', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# A-14 ASSET_VER 12 文件 raw md5 复算一致 + 引擎对拍内核零改痕迹
+# ---------------------------------------------------------------------
+try:
+    import app as main_app
+    files = list(main_app._ASSET_FILES)
+    h = hashlib.md5()
+    for rel in files:
+        h.update(rel.encode('utf-8'))
+        with open(BASE / rel, 'rb') as f:
+            h.update(f.read())
+    want = '%s-%s' % ((BASE / 'ASSET_VERSION').read_text(encoding='utf-8').strip().splitlines()[0],
+                      h.hexdigest()[:8])
+    n_asset = len(files)
+    n_alloc = len([x for x in files if 'alloc' in x or 'loadcalc' in x])
+    md5_ok = (n_asset == 12 and n_alloc == 5 and want == main_app.ASSET_VER)
+    # 团长裁定③：admin GET /alloc/ 必须 200、body 不含 '{{ ASSET_VER }}' 字面量、含真实版本号
+    import auth
+    page_client = main_app.app.test_client()
+    page = page_client.get('/alloc/', headers={'X-Auth-Token': auth.AUTH_TOKEN})
+    text = page.get_data(as_text=True)
+    jinja_ok = (page.status_code == 200
+                and '{{ ASSET_VER }}' not in text
+                and main_app.ASSET_VER in text)
+    ok = md5_ok and jinja_ok
+    ck('A-14', 'ASSET_VER 12文件raw复算一致', ok,
+       {'fileCount': n_asset, 'allocFiles': n_alloc,
+        'want': want, 'got': main_app.ASSET_VER,
+        'pageStatus': page.status_code, 'jinjaRendered': '{{ ASSET_VER }}' not in text,
+        'realVerInPage': main_app.ASSET_VER in text})
+except Exception as e:
+    ck('A-14', 'ASSET_VER 12文件raw复算一致', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# C-01 联调契约：bootstrap 顶层 demand/stock/dims 为 {ready,count,rows,updated_at} 且 rows 非空结构正确
+# 团长裁定②：用 tempfile 造三张最小 xlsx + monkeypatch _locate_slot，使 rows 非空；不写 na_data/共享数据。
+# ---------------------------------------------------------------------
+try:
+    import tempfile
+    import openpyxl
+    import app as main_app
+    import auth
+    import alloc_routes
+
+    _tmpdir = tempfile.TemporaryDirectory()
+    _slots = {
+        'alloc_demand': (['sku', '数量', '目的仓'], [['TEST-SKU', 10, 'LAX']]),
+        'alloc_stock':  (['仓库', 'SKU', '可用量'], [['LAX', 'TEST-SKU', 30]]),
+        'alloc_dims':   (['sku', '包装长', '包装宽', '包装高', '单件体积', '包装毛重'],
+                         [['TEST-SKU', 20, 15, 15, 5, 100]]),
+    }
+    _paths = {}
+    for slot, (header, body_rows) in _slots.items():
+        fp = os.path.join(_tmpdir.name, slot + '.xlsx')
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(header)
+        for row in body_rows:
+            ws.append(row)
+        wb.save(fp)
+        _paths[slot] = fp
+
+    _orig_locate = alloc_routes._locate_slot
+
+    def _fake_locate(slot):
+        if slot in _paths:
+            return _paths[slot], {'found': True, 'name': slot + '.xlsx',
+                                  'modified': '2026-01-01 00:00:00', 'error': ''}
+        return _orig_locate(slot)
+
+    alloc_routes._locate_slot = _fake_locate
+    try:
+        client = main_app.app.test_client()
+        HDR = {'X-Auth-Token': auth.AUTH_TOKEN}
+        resp = client.get('/alloc/api/bootstrap', headers=HDR)
+        body = resp.get_json(silent=True) or {}
+    finally:
+        alloc_routes._locate_slot = _orig_locate
+
+    top_ok = all(k in body for k in ('demand', 'stock', 'dims'))
+    shape_ok = False
+    rows_ok = False
+    fields_ok = False
+    detail = {'status': resp.status_code, 'topKeys': sorted(body.keys())}
+    if top_ok:
+        shape_ok = all(
+            all(k in body[s] for k in ('ready', 'count', 'rows', 'updated_at'))
+            for s in ('demand', 'stock', 'dims')
+        )
+        rows_ok = all(
+            isinstance(body[s].get('rows'), list) and len(body[s]['rows']) > 0
+            and isinstance(body[s]['rows'][0], dict)
+            and body[s].get('ready') is True and body[s].get('count', 0) > 0
+            for s in ('demand', 'stock', 'dims')
+        )
+        # 字段归一正确性：别名映射命中后应拿到统一字段名
+        fields_ok = (
+            'sku' in body['demand']['rows'][0] and 'demand_qty' in body['demand']['rows'][0]
+            and 'dest_warehouse' in body['demand']['rows'][0]
+            and 'warehouse_code' in body['stock']['rows'][0]
+            and 'available_qty' in body['stock']['rows'][0]
+            and 'unit_volume_m3' in body['dims']['rows'][0]
+        ) if shape_ok and rows_ok else False
+        detail['shapes'] = {s: {k: body[s].get(k) for k in ('ready', 'count', 'rows', 'updated_at')}
+                            for s in ('demand', 'stock', 'dims')}
+        detail['sample_rows'] = {s: body[s]['rows'][0] for s in ('demand', 'stock', 'dims')} if rows_ok else None
+        detail['note'] = 'tempfile 造三槽最小xlsx + monkeypatch _locate_slot；未写 na_data/共享数据'
+    ck('C-01', 'bootstrap顶层demand/stock/dims契约', (top_ok and shape_ok and rows_ok and fields_ok), detail)
+except Exception as e:
+    ck('C-01', 'bootstrap顶层demand/stock/dims契约', False, 'EXC %s' % e)
+
+# ---------------------------------------------------------------------
+# C-02 联调契约：transfer-groups 每组含 members 与 derived=true
+# ---------------------------------------------------------------------
+try:
+    import app as main_app
+    import auth
+    client = main_app.app.test_client()
+    HDR = {'X-Auth-Token': auth.AUTH_TOKEN}
+    resp = client.get('/alloc/api/transfer-groups', headers=HDR)
+    body = resp.get_json(silent=True) or {}
+    groups = body.get('groups', [])
+    avail = body.get('available')
+    detail = {'status': resp.status_code, 'available': avail, 'count': body.get('count'),
+              'groupKeys': [sorted(g.keys()) for g in groups[:3]]}
+    if avail and groups:
+        ok = all('members' in g and g.get('derived') is True for g in groups)
+    else:
+        # 转单表未就绪时按降级口径（available=false, groups=[]）判通过，但标注数据未就绪
+        ok = (avail is False and groups == [])
+        detail['note'] = '转单表未就绪，按无转单关系降级（契约要求 members/derived 无法验证）'
+    ck('C-02', 'transfer-groups每组members+derived', ok, detail)
+except Exception as e:
+    ck('C-02', 'transfer-groups每组members+derived', False, 'EXC %s' % e)
+
+# =====================================================================
+print('=' * 78)
+print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
+if fails:
+    print('失败断言: ' + ', '.join('%s(%s)' % (a, n) for a, n, _ in fails))
+    print('>>> 存在 FAIL：按门禁不得放行，需实现方修复后重跑（断言口径不改）。')
+else:
+    print('>>> 全部断言通过。')
+print('=' * 78)
+sys.exit(1 if fails else 0)

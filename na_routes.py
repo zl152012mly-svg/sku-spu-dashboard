@@ -567,6 +567,31 @@ DATA_SOURCES = [
         'shared': True, 'shared_desc': 'SKU&SPU 看板 · 管理员检查表（品类）',
         'used_by': ['clean'],
     },
+    # ---- 调拨凑车模块（第 6 模块）三槽：仅 alloc 使用，非共享，不上云同步 ----
+    {
+        'id': 'alloc_demand',
+        'name': '需调拨需求表',
+        'pattern': '*调拨需求*.xlsx',
+        'accept': '.xlsx',
+        'desc': '调拨凑车·需求（SKU/数量/目的仓）；固定别名映射，仅管理员可见的调拨凑车模块使用',
+        'used_by': ['alloc'],
+    },
+    {
+        'id': 'alloc_stock',
+        'name': '海外仓库存表',
+        'pattern': '*海外仓库存*.xlsx',
+        'accept': '.xlsx',
+        'desc': '调拨凑车·各仓库存（仓/SKU/可用量）；同仓同 SKU 求和，逐仓独立不混装',
+        'used_by': ['alloc'],
+    },
+    {
+        'id': 'alloc_dims',
+        'name': '产品尺寸表',
+        'pattern': '*产品尺寸*.xlsx',
+        'accept': '.xlsx',
+        'desc': '调拨凑车·尺寸重量（包装长宽高/单件体积/毛重磅/矮_01/高_01）；3D 严格装箱用',
+        'used_by': ['alloc'],
+    },
     # 注: 产品运营表不设独立上传卡 —— 方案A（2026-10-27 用户确认, 2026-11-02 落地桥接）:
     #     运营/运营组查询沿用「款式表」尾部「AMZ组」「综合组-AMZ」sheet, 一次上传双用;
     #     款式表上传时经 bridge_main(na_id='style'→ops 通道) 直推清洗看板 latest_ops.xlsx,
@@ -703,7 +728,65 @@ _UPLOAD_PRECHECK = {
     'style': ('validate_ops', None),
     'temu_a': ('validate_temu', 'A'),
     'temu_b': ('validate_temu', 'B'),
+    # 调拨凑车三槽：轻量校验（表头别名 + 非空行），与 alloc_routes.HEADER_ALIASES 同口径
+    'alloc_demand': ('_validate_alloc_demand', None),
+    'alloc_stock': ('_validate_alloc_stock', None),
+    'alloc_dims': ('_validate_alloc_dims', None),
 }
+
+
+# ---- 调拨凑车三槽轻量校验器（失败 400 拒绝，不覆盖旧文件） ----
+# 口径与 alloc_routes.HEADER_ALIASES 一致：固定别名映射 + 至少一行非空数据。
+# 不在这里算数、不跨槽关联，只保证「表头对、有数据」，脏行由模块内 F-02 逐条拦截。
+_ALLOC_ALIASES = {
+    'alloc_demand': {'sku': ['sku', 'ns sku', 'nssku'],
+                     'demand_qty': ['数量', '需求数量', 'demand qty', 'qty']},
+    'alloc_stock': {'warehouse_code': ['仓库', '仓', 'warehouse', 'warehouse code'],
+                    'sku': ['sku', 'ns sku', 'nssku'],
+                    'available_qty': ['可用量', '库存', 'available', 'available qty']},
+    'alloc_dims': {'sku': ['sku', 'ns sku', 'nssku'],
+                   'unit_volume_m3': ['单件体积', '体积', 'volume'],
+                   'unit_gross_weight_lb': ['包装毛重', '毛重', '包装毛重（磅）', 'weight', 'gross weight']},
+}
+
+
+def _validate_alloc_table(path, slot):
+    import openpyxl
+    aliases = _ALLOC_ALIASES[slot]
+    norm = lambda s: re.sub(r'\s+', '', str(s or '')).strip().lower()
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[wb.sheetnames[0]]
+        raw = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
+    if not raw:
+        raise ValueError('表为空（无任何行）')
+    header = [norm(c) for c in raw[0]]
+    missing = []
+    for field, cols in aliases.items():
+        cols_norm = {norm(c) for c in cols}
+        if not any(h in cols_norm for h in header if h):
+            missing.append(field)
+    if missing:
+        raise ValueError('缺少必需列：%s（实际表头：%s）'
+                         % ('/'.join(missing), '、'.join(str(c) for c in raw[0] if c)))
+    n = sum(1 for r in raw[1:] if any(c not in (None, '') for c in r))
+    if n < 1:
+        raise ValueError('表头之后无有效数据行')
+    return True
+
+
+def _validate_alloc_demand(path):
+    return _validate_alloc_table(path, 'alloc_demand')
+
+
+def _validate_alloc_stock(path):
+    return _validate_alloc_table(path, 'alloc_stock')
+
+
+def _validate_alloc_dims(path):
+    return _validate_alloc_table(path, 'alloc_dims')
 
 
 def _header_preview(path, limit=12):
@@ -751,7 +834,8 @@ def _precheck_upload_content(source_id, file_storage):
         hdr_text = '、'.join(hdr) if hdr else '（无法读取）'
         label = next((s['name'] for s in DATA_SOURCES if s['id'] == source_id), source_id)
         try:
-            fn = getattr(bridge_main, fname)
+            # 调拨凑车三槽校验器定义在本模块；其余仍走 bridge_main（保持既有口径）
+            fn = globals().get(fname) or getattr(bridge_main, fname)
             res = fn(tmp)
         except Exception as e:
             raise ValueError(

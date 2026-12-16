@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>调拨凑车 · 数据运营工作台</title>
+<link rel="stylesheet" href="/static/style.css?v={{ ASSET_VER }}">
+<style>
+/* 调拨凑车模块局部样式（不改动全局 style.css，embed 模式不渲染旧侧栏） */
+.alloc-wrap{max-width:1280px;margin:0 auto;padding:18px 22px 60px;color:#1e293b;font-size:14px;line-height:1.55}
+.alloc-wrap h2{margin:0 0 4px;font-size:20px}
+.alloc-wrap h3{margin:18px 0 8px;font-size:15px}
+.alloc-wrap .sub,.alloc-wrap .hint{color:#64748b;font-size:12px}
+.alloc-wrap .good{color:#16a34a}.alloc-wrap .bad{color:#dc2626}.alloc-wrap .warn-t{color:#d97706}
+.alloc-loading,.alloc-err{padding:24px;text-align:center;color:#64748b}
+.alloc-toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);background:#1e293b;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9999;font-size:13px;max-width:80%}
+.alloc-toast.show{opacity:1}.alloc-toast.ok{background:#16a34a}.alloc-toast.warn{background:#d97706}.alloc-toast.err{background:#dc2626}
+.src-row{display:flex;gap:14px;flex-wrap:wrap;margin:12px 0}
+.src{display:flex;align-items:center;gap:10px;flex:1;min-width:220px;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff}
+.src.ok{border-color:#bbf7d0;background:#f0fdf4}.src.missing{border-color:#fecaca;background:#fef2f2}
+.src-ico{font-size:18px}.src .sub{margin-top:2px}.src .link{margin-left:auto;white-space:nowrap}
+.ready-hint{margin:8px 0;padding:8px 12px;border-radius:8px;font-size:13px}.ready-hint.ok{background:#f0fdf4;color:#15803d}.ready-hint.warn{background:#fef2f2;color:#b91c1c}
+.param-box{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:12px 0}
+.param-box label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#475569}
+.param-box input,.param-box select{padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;min-width:110px}
+.canon{display:flex;gap:10px;flex-wrap:wrap;margin-left:auto;align-items:center}
+.canon .pill{padding:6px 12px;border-radius:999px;font-weight:600}
+.big-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.lg-btn{padding:12px 26px;font-size:15px;font-weight:600}
+.prog-box{display:flex;align-items:center;gap:12px;margin:10px 0}.prog-box .pg-bar{flex:1;height:10px;background:#e2e8f0;border-radius:99px;overflow:hidden}.prog-box .pg-bar>div{height:100%;background:#2563eb;width:0;transition:width .25s}
+.result-head{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;margin:14px 0}
+.tabs{display:flex;gap:6px;border-bottom:2px solid #e2e8f0;margin:14px 0 8px}
+.tab-btn{padding:8px 16px;border:none;background:none;cursor:pointer;color:#64748b;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-2px}
+.tab-btn.on{color:#2563eb;border-bottom-color:#2563eb;font-weight:600}
+.wh-fold{border:1px solid #e2e8f0;border-radius:10px;margin:8px 0;background:#fff}
+.wh-fold>summary{padding:12px 16px;cursor:pointer;font-weight:600;list-style:none}
+.wh-fold>summary::-webkit-details-marker{display:none}
+.wh-fold>summary:before{content:'▸ ';color:#94a3b8}.wh-fold[open]>summary:before{content:'▾ '}
+.car-list{padding:0 14px 14px}
+.car-card{border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin:10px 0;background:#f8fafc}
+.car-hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.car-no{font-weight:700;color:#0f172a}.car-meta{color:#334155}.verify{color:#64748b;font-size:12px;margin-left:auto}
+.car-sub{color:#64748b;font-size:12px;margin:6px 0}.car-labels{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.tag{padding:3px 10px;border-radius:6px;font-size:12px}.tag-red{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}.tag-yellow{background:#fef9c3;color:#a16207;border:1px solid #fde68a}.tag-green{background:#dcfce7;color:#15803d;border:1px solid #bbf7d0}
+.mini-table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12px;background:#fff}
+.mini-table th,.mini-table td{border:1px solid #e2e8f0;padding:6px 8px;text-align:left}
+.mini-table th{background:#f1f5f9;color:#475569;font-weight:600}
+.exit-block{margin-top:10px;padding:10px;background:#fff;border:1px dashed #cbd5e1;border-radius:8px}
+.exit-block.locked{opacity:.7}.exit-hd{font-size:12px;color:#475569;margin-bottom:6px}
+.exit-block .btn{margin:2px 6px 2px 0}.note-line{font-size:12px;color:#0f172a;margin-top:6px}
+.empty{padding:28px;text-align:center;color:#64748b;background:#fff;border:1px dashed #cbd5e1;border-radius:10px}
+.validation{background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 16px;color:#b91c1c;margin:10px 0}
+.validation ul{margin:6px 0 0 18px}
+@media(max-width:720px){.canon{margin-left:0}.car-meta,.verify{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="alloc-wrap">
+  <h2>调拨凑车</h2>
+  <div class="sub">账面体积 ≥75 方起运 · 3D 实装 ≤88 方硬上限 · 装载率 ÷90 · 每仓每 SKU 守住 5 件底库存（团队默认·待确认：异形择优 / 跨仓拆单但每车单仓）</div>
+
+  <div id="allocLoading" class="alloc-loading">正在加载数据源状态…</div>
+  <div id="allocErr" class="alloc-err" hidden>
+    数据源加载失败：<span id="allocErrMsg"></span>　<button class="btn sm" id="btnRetry">重试</button>
+  </div>
+
+  <div id="allocMain" hidden>
+    <div class="src-row" id="allocSources"></div>
+    <div id="readyHint" class="ready-hint"></div>
+
+    <div class="param-box">
+      <label>车型预设
+        <select id="preset"></select>
+      </label>
+      <label>内长(in)<input id="pL" type="number" min="1"></label>
+      <label>内宽(in)<input id="pW" type="number" min="1"></label>
+      <label>内高(in)<input id="pH" type="number" min="1"></label>
+      <div class="canon" id="presetLabel">内尺寸仅用于 3D 越界校验</div>
+    </div>
+    <div class="canon" style="margin:6px 0 0">
+      <span class="pill" style="background:#e0f2fe;color:#075985">标称 90 m³（装载率分母）</span>
+      <span class="pill" style="background:#fef9c3;color:#854d0e">实装上限 88 m³（硬上限）</span>
+      <span class="pill" style="background:#dcfce7;color:#166534">起运门槛 75 m³（账面）</span>
+      <span class="pill" style="background:#ede9fe;color:#5b21b6">安全库存 5/10 件</span>
+    </div>
+
+    <div class="big-actions">
+      <button class="btn lg-btn" id="btnCalc" disabled>开始凑车计算</button>
+      <button class="btn ghost lg-btn" id="btnExport" disabled>导出最终调拨需求</button>
+      <button class="btn ghost" id="btnReset">清空数据（含记忆）</button>
+    </div>
+    <div class="prog-box" id="progBox">
+      <div class="pg-bar"><div id="pgBar"></div></div>
+      <span id="pgText" class="sub">就绪</span>
+    </div>
+
+    <div class="validation" id="allocValidation" hidden>
+      <b>数据校验未通过，以下行需修正（整批不计算）：</b>
+      <ul id="allocValidationList"></ul>
+    </div>
+
+    <div class="result-head" id="resultHead" hidden>
+      <div id="conclusion"></div>
+    </div>
+
+    <div class="tabs" id="resultTabs" hidden>
+      <button class="tab-btn on" data-tab="cars">凑车结果</button>
+      <button class="tab-btn" data-tab="gaps">缺口与异常 <span id="gapCount">0</span></button>
+      <button class="tab-btn" data-tab="params">参数快照</button>
+    </div>
+
+    <div id="pane-cars">
+      <div id="carHost"></div>
+    </div>
+    <div id="pane-gaps" hidden>
+      <div id="gapHost"></div>
+    </div>
+    <div id="pane-params" hidden>
+      <div id="paramSnap"></div>
+      <p class="hint">说明：账面/实装异常与动用安全库存均不静默放行，需人工确认；红色异常为主标签、黄色不足为次标签，两步各自留痕。</p>
+    </div>
+  </div>
+</div>
+
+<div id="allocToast" class="alloc-toast"></div>
+
+<script>window.ASSET_VER = '{{ ASSET_VER }}';</script>
+<script src="/static/libs/xlsx.full.min.js?v={{ ASSET_VER }}"></script>
+<script src="/static/loadcalc_engine.js?v={{ ASSET_VER }}"></script>
+<script src="/static/loadcalc_worker.js?v={{ ASSET_VER }}"></script>
+<script src="/static/alloc_adapter.js?v={{ ASSET_VER }}"></script>
+<script src="/static/alloc_app.js?v={{ ASSET_VER }}"></script>
+</body>
+</html>

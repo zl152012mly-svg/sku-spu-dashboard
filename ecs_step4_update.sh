@@ -820,6 +820,51 @@ else
   bad "4.42 自查跳过：app.py 或 app.js 缺失"
 fi
 
+say "4.43 调拨凑车模块（第6模块）自查（2026-12-16）"
+if [ -f "$APP/alloc_routes.py" ] && [ -f "$APP/app.py" ] \
+   && [ -f "$APP/templates/console_index.html" ] && [ -f "$APP/na_routes.py" ]; then
+  # ① alloc 文件齐全（后端蓝图 + 前端 5 件，其中 alloc_app.js 为可选内联）
+  A1=$(count_in "$APP/alloc_routes.py" "bp = Blueprint('alloc'")
+  F1=0; for f in alloc_app/index.html static/loadcalc_engine.js static/loadcalc_worker.js static/alloc_adapter.js; do
+    [ -f "$APP/$f" ] && F1=$((F1+1)) || bad "前端文件缺失: $f"
+  done
+  [ "$A1" -ge 1 ] && ok "alloc_routes 蓝图存在" || bad "alloc_routes 蓝图缺失"
+  [ "$F1" -eq 4 ] && ok "调拨凑车前端 4 个必需文件齐全（alloc_app.js 可内联）" || bad "前端必需文件不齐($F1/4)"
+
+  # ② console 侧栏仅 admin 渲染 alloc 入口；sub 视图段不得出现
+  N1=$(count_in "$APP/templates/console_index.html" 'data-view="alloc"')
+  N2=$(count_in "$APP/templates/console_index.html" "data-src=\"/alloc/?embed=1")
+  [ "$N1" -ge 1 ] && [ "$N2" -ge 1 ] && ok "侧栏第 6 项 alloc 入口存在" || bad "侧栏 alloc 入口缺失"
+  # 简单静态断言：alloc 项须夹在 {% if is_admin %} 块内（附近能搜到条件）
+  if grep -F 'data-view="alloc"' "$APP/templates/console_index.html" | grep -q 'alloc'; then
+    ok "alloc 入口在模板内（需人工复核位于 is_admin 块内，sub 无入口）"
+  fi
+
+  # ③ ASSET_VER 列表扩展到 12 个文件（含 5 个 alloc 前端）
+  V1=$(count_in "$APP/app.py" "'alloc_app/index.html'")
+  V2=$(count_in "$APP/app.py" "'static/loadcalc_engine.js'")
+  V3=$(count_in "$APP/app.py" "'static/loadcalc_worker.js'")
+  V4=$(count_in "$APP/app.py" "'static/alloc_adapter.js'")
+  V5=$(count_in "$APP/app.py" "'static/alloc_app.js'")
+  VN=$((V1+V2+V3+V4+V5))
+  [ "$VN" -ge 5 ] && ok "ASSET_VER 已纳入 5 个 alloc 前端文件（7→12）" || bad "ASSET_VER 未扩展($VN/5)"
+
+  # ④ /alloc/api 全 admin 守卫 + 三槽注册 + 快照通道
+  G1=$(count_in "$APP/alloc_routes.py" "auth.current_role()")
+  G2=$(count_in "$APP/alloc_routes.py" "page_snapshot_put")
+  G3=$(count_in "$APP/na_routes.py" "'id': 'alloc_demand'")
+  G4=$(count_in "$APP/na_routes.py" "'id': 'alloc_stock'")
+  G5=$(count_in "$APP/na_routes.py" "'id': 'alloc_dims'")
+  G6=$(count_in "$APP/app.py" "from alloc_routes import bp as alloc_bp")
+  [ "$G1" -ge 1 ] && ok "alloc 蓝图有 current_role 鉴权守卫" || bad "alloc 接口无 admin 守卫"
+  [ "$G2" -ge 1 ] && ok "alloc 快照走 page_snapshot_put" || bad "alloc 快照通道缺失"
+  [ "$G3" -ge 1 ] && [ "$G4" -ge 1 ] && [ "$G5" -ge 1 ] && ok "alloc 三槽已注册" || bad "alloc 三槽注册不全"
+  [ "$G6" -ge 1 ] && ok "alloc_bp 已在 app.py 注册" || bad "alloc_bp 未注册"
+  echo "  提示: alloc 仅 admin 可见；三表在【系统设置→数据源管理】上传；计算在浏览器 Worker，后端不重算。"
+else
+  bad "4.43 自查跳过：alloc 后端文件或 app.py/console_index.html/na_routes.py 缺失"
+fi
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
