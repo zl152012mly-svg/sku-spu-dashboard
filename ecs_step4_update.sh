@@ -855,18 +855,20 @@ if [ -f "$APP/alloc_routes.py" ] && [ -f "$APP/app.py" ] \
   VN=$((V1+V2+V3+V4+V5))
   [ "$VN" -ge 5 ] && ok "ASSET_VER 已纳入 5 个 alloc 前端文件（7→12）" || bad "ASSET_VER 未扩展($VN/5)"
 
-  # ④ /alloc/api 全 admin 守卫 + 三槽注册 + 快照通道
+  # ④ /alloc/api 全 admin 守卫 + 数据源注册(1专属需求卡+2共享卡) + 快照通道
+  #    2026-12-16: 库存/尺寸改读共享 inventory/sku_dims，专属 alloc_stock/alloc_dims 卡废弃。
   G1=$(count_in "$APP/alloc_routes.py" "auth.current_role()")
   G2=$(count_in "$APP/alloc_routes.py" "page_snapshot_put")
   G3=$(count_in "$APP/na_routes.py" "'id': 'alloc_demand'")
-  G4=$(count_in "$APP/na_routes.py" "'id': 'alloc_stock'")
-  G5=$(count_in "$APP/na_routes.py" "'id': 'alloc_dims'")
+  G4=$(count_in "$APP/alloc_routes.py" "'alloc_stock': 'inventory'")
+  G5=$(count_in "$APP/alloc_routes.py" "'alloc_dims': 'sku_dims'")
   G6=$(count_in "$APP/app.py" "from alloc_routes import bp as alloc_bp")
   [ "$G1" -ge 1 ] && ok "alloc 蓝图有 current_role 鉴权守卫" || bad "alloc 接口无 admin 守卫"
   [ "$G2" -ge 1 ] && ok "alloc 快照走 page_snapshot_put" || bad "alloc 快照通道缺失"
-  [ "$G3" -ge 1 ] && [ "$G4" -ge 1 ] && [ "$G5" -ge 1 ] && ok "alloc 三槽已注册" || bad "alloc 三槽注册不全"
+  [ "$G3" -ge 1 ] && ok "alloc 需求表专属卡已注册" || bad "alloc 需求表卡缺失"
+  [ "$G4" -ge 1 ] && [ "$G5" -ge 1 ] && ok "alloc 库存/尺寸改读共享卡(inventory/sku_dims)" || bad "alloc 共享卡映射缺失"
   [ "$G6" -ge 1 ] && ok "alloc_bp 已在 app.py 注册" || bad "alloc_bp 未注册"
-  echo "  提示: alloc 仅 admin 可见；三表在【系统设置→数据源管理】上传；计算在浏览器 Worker，后端不重算。"
+  echo "  提示: alloc 仅 admin 可见；需求表专属卡+库存清单/SKU尺寸信息共享卡在【系统设置→数据源管理】上传；计算在浏览器 Worker，后端不重算。"
 else
   bad "4.43 自查跳过：alloc 后端文件或 app.py/console_index.html/na_routes.py 缺失"
 fi

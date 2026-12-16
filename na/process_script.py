@@ -522,11 +522,14 @@ def load_inventory():
     print(f"  -> 使用文件: {filepath.name}")
     df = pd.read_excel(str(filepath), engine='openpyxl')
     inventory = {}
+    # 2026-12-16: 库存清单新增「仓库」列，同 SKU 会按仓拆成多行。
+    # 老逻辑 inventory[sku]=qty 会相互覆盖导致少算；改为跨仓累加（含 CG 平台仓，
+    # 平台仓只在调拨凑车侧排除，新品/新色的"在库"判断保持"所有仓求和"口径）。
     for _, row in df.iterrows():
         sku = str(row.get('SKU', '')).strip()
         qty = row.get('库存量', 0)
         if sku and pd.notna(qty):
-            inventory[sku] = int(qty) if qty else 0
+            inventory[sku] = inventory.get(sku, 0) + (int(qty) if qty else 0)
     return inventory
 
 

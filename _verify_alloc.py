@@ -502,6 +502,61 @@ except Exception as e:
     ck('C-02', 'transfer-groups每组members+derived', False, 'EXC %s' % e)
 
 # =====================================================================
+# D 系列（2026-12-16 数据源共享化口径）
+# =====================================================================
+try:
+    import alloc_routes as AR
+    import tempfile
+    # D-01: 需求表「调拨需求量」别名命中（上传失败根因）
+    dq_alias = AR.HEADER_ALIASES['alloc_demand']['demand_qty']
+    ok = '调拨需求量' in dq_alias
+    ck('D-01', '需求表别名含「调拨需求量」', ok, {'aliases': dq_alias})
+
+    # D-02: 库存槽读共享卡 + 排除平台仓 KH-Wayfair-CG + 同仓同SKU求和
+    stock_rows = [
+        {'sku': 'S1', 'warehouse_code': 'KH-Wayfair-CG', 'available_qty': 100},
+        {'sku': 'S1', 'warehouse_code': 'US-LAX', 'available_qty': 8},
+        {'sku': 'S1', 'warehouse_code': 'US-LAX', 'available_qty': 3},
+        {'sku': 'S1', 'warehouse_code': 'US-NJ', 'available_qty': 12},
+    ]
+    pstock = AR._postprocess_rows('alloc_stock', stock_rows)
+    lax = [r for r in pstock if r['warehouse_code'] == 'US-LAX']
+    ok = (len(pstock) == 2
+          and not any('wayfair' in r['warehouse_code'].lower() for r in pstock)
+          and lax and lax[0]['available_qty'] == 11)
+    ck('D-02', '库存排除CG平台仓+同仓同SKU求和', ok,
+       {'source': AR._SLOT_SOURCE_ID.get('alloc_stock'),
+        'rows': [(r['warehouse_code'], r['available_qty']) for r in pstock]})
+
+    # D-03: 尺寸槽读共享CSV卡 + 高边=Height/矮边=Height(矮) + 体积按公式
+    txt = ('内部ID,SKU,Name,WeightOz,Length,Width,Height,Height(矮),单个汇总体积,单个SKU包装数,周长计算(供参考)\n'
+           '525324,ACC1276,Hadri,123.48,25,35,16,16,0.229,1,117\n'
+           '525325,ACC1277,Test,10.5,10,20,12,8,0.05,1,60\n')
+    tf = tempfile.NamedTemporaryFile('wb', suffix='.csv', delete=False)
+    tf.write(txt.encode('gbk')); tf.close()
+    try:
+        rows, hdr, hits = AR._read_xlsx_rows(tf.name, AR.HEADER_ALIASES['alloc_dims'])
+        post = AR._postprocess_rows('alloc_dims', rows)
+        ok = (hits == 8
+              and AR._SLOT_SOURCE_ID.get('alloc_dims') == 'sku_dims'
+              and post[0]['unit_volume_m3'] == round(25 * 35 * 16 * 0.0000163871, 4)
+              and post[0]['irregular_long_in'] == 16 and post[0]['irregular_short_in'] == 16
+              and post[1]['irregular_short_in'] == 8 and post[1]['irregular_long_in'] == 12)
+        ck('D-03', '尺寸读共享CSV+高矮边+体积公式', ok,
+           {'source': AR._SLOT_SOURCE_ID.get('alloc_dims'), 'alias_hits': hits,
+            'row0_vol': post[0]['unit_volume_m3'], 'row1_short': post[1]['irregular_short_in']})
+    finally:
+        os.unlink(tf.name)
+
+    # D-04: 新品侧 load_inventory 多仓求和(含CG仓)
+    import inspect
+    src = inspect.getsource(__import__('na.process_script', fromlist=['load_inventory']).load_inventory)
+    ok = ('inventory.get(sku, 0) +' in src) and ('跨仓累加' in src)
+    ck('D-04', '新品库存读多仓求和(含CG)', ok, {'has_accumulate': 'inventory.get(sku, 0) +' in src})
+except Exception as e:
+    ck('D-01~D-04', '数据源共享化断言执行异常', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:

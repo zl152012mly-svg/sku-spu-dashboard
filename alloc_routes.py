@@ -22,9 +22,13 @@ alloc_routes.py —— 调拨凑车模块（第 6 模块）后端蓝图，挂载
 
 数据源
 ------
-  三槽（alloc_demand/alloc_stock/alloc_dims）在【系统设置→数据源管理】统一上传；
+  2026-12-16 起三逻辑槽映射如下（均在【系统设置→数据源管理】统一上传）：
+    alloc_demand → 专属卡「需调拨需求表」(xlsx, SKU/调拨需求量/目的仓)
+    alloc_stock  → 共享卡「库存清单」inventory (xlsx, SKU/仓库/库存量；排除 KH-Wayfair-CG 平台仓；同仓同SKU求和)
+    alloc_dims   → 共享卡「SKU尺寸信息」sku_dims (CSV, SKU/Length/Width/Height/Height(矮)/WeightOz；高边=Height、矮边=Height(矮)，单件体积按 长×宽×高边×0.0000163871 算)
+  原「海外仓库存表」「产品尺寸表」两张专属卡已废弃。库存/尺寸卡 deps 见 na_routes.DATA_SOURCES used_by 含 alloc。
   本模块只读引用 na_routes.DATA_SOURCES 的 pattern，用 na_routes/na_core 现有定位助手
-  找文件（本地盘或云端 ensure_data_file_local），用 openpyxl 解析首 sheet 为行数组。
+  找文件（本地盘或云端 ensure_data_file_local）；xlsx 用 openpyxl、csv 用 GBK 兼容文本读取，解析首表为行数组。
   转单复用现有 transfer 共享源（na_core.SHARED_SOURCES target=转单_共享.xlsx），
   分组算法复用 pipeline.load_transfer_sheets + pipeline._union_find，口径零改动。
 """
@@ -62,35 +66,48 @@ ALLOC_PARAMS = {
 }
 
 # 固定表头别名映射（F-01/F-02 实现细节；F-16 不升 P0）
+# 2026-12-16 数据源变更：
+#   alloc_stock 改读共享「库存清单」(inventory) — 列 SKU/仓库/库存量；排除 KH-Wayfair-CG 平台仓。
+#   alloc_dims  改读共享「SKU尺寸信息」(sku_dims, CSV) — 列 SKU/Length/Width/Height/Height(矮)/WeightOz；
+#              高边=Height、矮边=Height(矮)；单件体积按 长×宽×高边×0.0000163871 算(四舍五入4位)。
 HEADER_ALIASES = {
     'alloc_demand': {
         'sku': ['sku', 'ns sku', 'nssku'],
-        'demand_qty': ['数量', '需求数量', 'demand qty', 'qty'],
+        'demand_qty': ['调拨需求量', '调拨数量', '数量', '需求数量', 'demand qty', 'qty'],
         'dest_warehouse': ['目的仓', '需求仓', 'dest warehouse'],
     },
     'alloc_stock': {
         'warehouse_code': ['仓库', '仓', 'warehouse', 'warehouse code'],
         'sku': ['sku', 'ns sku', 'nssku'],
-        'available_qty': ['可用量', '库存', 'available', 'available qty'],
+        'available_qty': ['库存量', '库存', '可用量', 'available', 'available qty'],
     },
     'alloc_dims': {
         'sku': ['sku', 'ns sku', 'nssku'],
-        'pkg_length_in': ['包装长', '包装长度', 'length', 'pkg length'],
-        'pkg_width_in': ['包装宽', '包装宽度', 'width', 'pkg width'],
-        'pkg_height_in': ['包装高', '包装高度', 'height', 'pkg height'],
-        'unit_volume_m3': ['单件体积', '体积', 'volume'],
-        'unit_gross_weight_lb': ['包装毛重', '毛重', '包装毛重（磅）', 'weight', 'gross weight'],
-        'irregular_short_in': ['矮_01', '矮边', '包装高度矮_01'],
-        'irregular_long_in': ['高_01', '高边', '包装高度高_01'],
+        # CSV 里 Length/Width/Height 是包装外尺寸(英寸)；Height(矮) 是矮边。
+        'pkg_length_in': ['length', '包装长', '包装长度', 'pkg length'],
+        'pkg_width_in': ['width', '包装宽', '包装宽度', 'pkg width'],
+        'pkg_height_in': ['height', '包装高', '包装高度', 'pkg height'],
+        'unit_volume_m3': ['单个汇总体积', '单件体积', '体积', 'volume'],
+        # WeightOz 列名历史遗留，数值实际为磅(lb)——单位铁律勿 ÷16。
+        'unit_gross_weight_lb': ['weightoz', 'weight oz', '包装毛重', '毛重', 'weight', 'gross weight'],
+        'irregular_short_in': ['height(矮)', 'height矮', '矮_01', '矮边', '包装高度矮_01'],
+        'irregular_long_in': ['height', '包装高度高_01', '高_01', '高边'],
     },
 }
 
-# 三槽 -> DATA_SOURCES id 映射（pattern 由 na_routes.DATA_SOURCES 提供，不重复定义）
+# 逻辑槽 -> DATA_SOURCES id 映射（pattern 由 na_routes.DATA_SOURCES 提供，不重复定义）
+# 2026-12-16: 库存/尺寸从专属卡改为共享卡，分组键保持不变（前端无需改字段名）。
 _SLOT_SOURCE_ID = {
     'alloc_demand': 'alloc_demand',
-    'alloc_stock': 'alloc_stock',
-    'alloc_dims': 'alloc_dims',
+    'alloc_stock': 'inventory',   # 原 alloc_stock → 共享库存清单
+    'alloc_dims': 'sku_dims',     # 原 alloc_dims → 共享 SKU尺寸信息(CSV)
 }
+
+# 平台仓：调拨凑车不取该仓库存（Wayfair CG 履约仓，不参与调拨）
+_PLATFORM_WAREHOUSES = {'kh-wayfair-cg'}   # 与 _norm(wh) 一致（小写、保留连字符）
+
+# 单件体积换算系数：1 立方英寸 = 0.0000163871 立方米
+_IN3_TO_M3 = 0.0000163871
 
 
 # ============================ 鉴权 ============================
@@ -140,15 +157,43 @@ def _norm(v):
     return re.sub(r'\s+', '', str(v or '')).strip().lower()
 
 
+def _read_raw_table(path, limit=None):
+    """读表首张 sheet/CSV 的原始行（含表头）。xlsx 用 openpyxl，csv 用兼容编码文本读取。
+
+    2026-12-16: SKU尺寸信息是 CSV（可能 GBK），尺寸槽改读它，故此处必须支持 csv。
+    """
+    low = str(path).lower()
+    if low.endswith('.csv'):
+        import csv as _csv
+        with open(str(path), 'rb') as f:
+            data = f.read()
+        text = None
+        for enc in ('utf-8-sig', 'utf-8', 'gbk', 'utf-16'):
+            try:
+                text = data.decode(enc)
+                break
+            except (UnicodeDecodeError, UnicodeError):
+                continue
+        if text is None:
+            text = data.decode('gbk', errors='ignore')
+        reader = _csv.reader(text.splitlines())
+        raw = [tuple(r) for r in reader]
+    else:
+        import openpyxl
+        wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+        try:
+            ws = wb[wb.sheetnames[0]]
+            raw = list(ws.iter_rows(values_only=True))
+        finally:
+            wb.close()
+    if limit:
+        raw = raw[:limit + 1]
+    return raw
+
+
 def _read_xlsx_rows(path, header_aliases, limit=None):
-    """读首 sheet：按固定别名映射归一表头，返回 (rows, 原表头, 命中列数)。"""
-    import openpyxl
-    wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-    try:
-        ws = wb[wb.sheetnames[0]]
-        raw = list(ws.iter_rows(values_only=True))
-    finally:
-        wb.close()
+    """读首 sheet/CSV：按固定别名映射归一表头，返回 (rows, 原表头, 命中列数)。"""
+    raw = _read_raw_table(path, limit=limit)
     if not raw:
         return [], [], 0
     header = [str(c).strip() if c is not None else '' for c in raw[0]]
@@ -174,6 +219,67 @@ def _read_xlsx_rows(path, header_aliases, limit=None):
     return rows, header, len(col_map)
 
 
+def _num_or(v, default=0.0):
+    try:
+        n = float(v)
+        return n if n == n and abs(n) != float('inf') else default  # 排除 NaN/Inf
+    except (TypeError, ValueError):
+        return default
+
+
+def _postprocess_rows(slot, rows):
+    """按数据源语义做后处理（2026-12-16 数据源共享化）：
+       - alloc_stock（读库存清单）：过滤平台仓 KH-Wayfair-CG；同仓同 SKU 合并求和。
+       - alloc_dims（读SKU尺寸信息 CSV）：高边=Height、矮边=Height(矮)；
+         单件体积缺省按 长×宽×高边×0.0000163871 四舍五入4位补算。
+    """
+    if slot == 'alloc_stock':
+        merged = {}
+        for r in rows:
+            wh = str(r.get('warehouse_code') or '').strip()
+            if not wh:
+                continue
+            if _norm(wh) in _PLATFORM_WAREHOUSES:
+                continue
+            sku = str(r.get('sku') or '').strip()
+            if not sku:
+                continue
+            key = (wh, sku)
+            if key not in merged:
+                out = dict(r)
+                out['warehouse_code'] = wh
+                out['sku'] = sku
+                out['available_qty'] = _num_or(r.get('available_qty'))
+                merged[key] = out
+            else:
+                merged[key]['available_qty'] += _num_or(r.get('available_qty'))
+        return list(merged.values())
+    if slot == 'alloc_dims':
+        for r in rows:
+            # CSV 单元格读进来是字符串，重量/尺寸统一转数值，避免前端各消费点口径不一。
+            if 'unit_gross_weight_lb' in r:
+                r['unit_gross_weight_lb'] = _num_or(r.get('unit_gross_weight_lb'))
+            L = _num_or(r.get('pkg_length_in'))
+            W = _num_or(r.get('pkg_width_in'))
+            H = _num_or(r.get('pkg_height_in'))          # Height = 高边
+            short = _num_or(r.get('irregular_short_in'))  # Height(矮) = 矮边
+            if short <= 0:
+                short = H
+            r['irregular_short_in'] = short
+            r['irregular_long_in'] = H
+            # 统一几何字段（引擎用 h/w/d；d=长、w=宽、h=高边）
+            r['pkg_height_in'] = H
+            # 体积口径(用户2026-12-16拍板): 一律按 长×宽×高边 公式算，四舍五入4位；
+            # 不再取 CSV 里现成的「单个汇总体积」列(其值可能是3位近似, 如0.229)。
+            # 仅当长/宽/高缺失无法计算时，才回退到表内现成体积列（兼容历史表）。
+            if L > 0 and W > 0 and H > 0:
+                r['unit_volume_m3'] = round(L * W * H * _IN3_TO_M3, 4)
+            else:
+                r['unit_volume_m3'] = _num_or(r.get('unit_volume_m3'))
+        return rows
+    return rows
+
+
 def _slot_payload(slot, with_rows=True, row_limit=5000):
     path, info = _locate_slot(slot)
     out = {
@@ -190,6 +296,8 @@ def _slot_payload(slot, with_rows=True, row_limit=5000):
     try:
         rows, header, hits = _read_xlsx_rows(path, HEADER_ALIASES[slot],
                                              limit=row_limit if with_rows else 0)
+        if with_rows:
+            rows = _postprocess_rows(slot, rows)
         out['ready'] = True
         out['rows'] = len(rows)
         out['header'] = header

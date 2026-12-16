@@ -474,8 +474,8 @@ DATA_SOURCES = [
         'name': 'SKU尺寸信息',
         'pattern': 'SKU尺寸货品查询运营结果*.csv',
         'accept': '.csv',
-        'desc': 'SKU重量和尺寸数据 (L/W/H 英寸; WeightOz 列名是历史遗留, 数值实际为磅 lb, 系统按磅判定 FedEx 类型)',
-        'used_by': ['na', 'nc'],   # 用途: 新品跟进 + 新色跟进 (2026-10-27 起新色也用)
+        'desc': 'SKU重量和尺寸数据 (L/W/H 英寸; WeightOz 列名是历史遗留, 数值实际为磅 lb, 系统按磅判定 FedEx 类型; Height=高边, Height(矮)=矮边, 调拨凑车从这里取尺寸)',
+        'used_by': ['na', 'nc', 'alloc'],   # 用途: 新品 + 新色 + 调拨凑车尺寸表(2026-12-16 共享, 废弃产品尺寸表专属卡)
     },
     {
         'id': 'in_transit',
@@ -492,8 +492,8 @@ DATA_SOURCES = [
         'name': '库存清单',
         'pattern': '库存清单*.xlsx',   # 2026-11-05 放宽: 连字符/下划线/无分隔符都认（对齐 new_color_module）
         'accept': '.xlsx',
-        'desc': '在库库存数据',
-        'used_by': ['na', 'nc'],   # 用途: 新品跟进 + 新色跟进
+        'desc': '在库库存数据 (列: SKU/仓库/库存量; 仓库=KH-Wayfair-CG 为平台仓, 调拨凑车不取该仓库存; 其余仓同SKU多行, 新品/新色按SKU求和)',
+        'used_by': ['na', 'nc', 'alloc'],   # 用途: 新品 + 新色 + 调拨凑车海外仓库存(2026-12-16 共享, 废弃海外仓库存表专属卡)
     },
     {
         'id': 'listing',
@@ -567,29 +567,16 @@ DATA_SOURCES = [
         'shared': True, 'shared_desc': 'SKU&SPU 看板 · 管理员检查表（品类）',
         'used_by': ['clean'],
     },
-    # ---- 调拨凑车模块（第 6 模块）三槽：仅 alloc 使用，非共享，不上云同步 ----
+    # ---- 调拨凑车模块（第 6 模块）：仅一张专属需求表；库存/尺寸改读共享卡 ----
+    # 2026-12-16 口径变更: 库存表改读共享「库存清单」(inventory, 排除 KH-Wayfair-CG 平台仓),
+    #   尺寸表改读共享「SKU尺寸信息」(sku_dims, CSV, Height=高边 / Height(矮)=矮边)。
+    #   原 alloc_stock/alloc_dims 两张专属卡废弃，避免重复上传与传错文件。
     {
         'id': 'alloc_demand',
         'name': '需调拨需求表',
         'pattern': '*调拨需求*.xlsx',
         'accept': '.xlsx',
-        'desc': '调拨凑车·需求（SKU/数量/目的仓）；固定别名映射，仅管理员可见的调拨凑车模块使用',
-        'used_by': ['alloc'],
-    },
-    {
-        'id': 'alloc_stock',
-        'name': '海外仓库存表',
-        'pattern': '*海外仓库存*.xlsx',
-        'accept': '.xlsx',
-        'desc': '调拨凑车·各仓库存（仓/SKU/可用量）；同仓同 SKU 求和，逐仓独立不混装',
-        'used_by': ['alloc'],
-    },
-    {
-        'id': 'alloc_dims',
-        'name': '产品尺寸表',
-        'pattern': '*产品尺寸*.xlsx',
-        'accept': '.xlsx',
-        'desc': '调拨凑车·尺寸重量（包装长宽高/单件体积/毛重磅/矮_01/高_01）；3D 严格装箱用',
+        'desc': '调拨凑车·需求（列: SKU/调拨需求量/目的仓）；仅管理员可见的调拨凑车模块使用',
         'used_by': ['alloc'],
     },
     # 注: 产品运营表不设独立上传卡 —— 方案A（2026-10-27 用户确认, 2026-11-02 落地桥接）:
@@ -728,10 +715,9 @@ _UPLOAD_PRECHECK = {
     'style': ('validate_ops', None),
     'temu_a': ('validate_temu', 'A'),
     'temu_b': ('validate_temu', 'B'),
-    # 调拨凑车三槽：轻量校验（表头别名 + 非空行），与 alloc_routes.HEADER_ALIASES 同口径
+    # 调拨凑车·需求表轻量校验（表头别名 + 非空行），与 alloc_routes.HEADER_ALIASES 同口径
+    # 2026-12-16: 库存/尺寸改读共享卡 inventory/sku_dims，专属卡校验器随之移除。
     'alloc_demand': ('_validate_alloc_demand', None),
-    'alloc_stock': ('_validate_alloc_stock', None),
-    'alloc_dims': ('_validate_alloc_dims', None),
 }
 
 
@@ -740,13 +726,7 @@ _UPLOAD_PRECHECK = {
 # 不在这里算数、不跨槽关联，只保证「表头对、有数据」，脏行由模块内 F-02 逐条拦截。
 _ALLOC_ALIASES = {
     'alloc_demand': {'sku': ['sku', 'ns sku', 'nssku'],
-                     'demand_qty': ['数量', '需求数量', 'demand qty', 'qty']},
-    'alloc_stock': {'warehouse_code': ['仓库', '仓', 'warehouse', 'warehouse code'],
-                    'sku': ['sku', 'ns sku', 'nssku'],
-                    'available_qty': ['可用量', '库存', 'available', 'available qty']},
-    'alloc_dims': {'sku': ['sku', 'ns sku', 'nssku'],
-                   'unit_volume_m3': ['单件体积', '体积', 'volume'],
-                   'unit_gross_weight_lb': ['包装毛重', '毛重', '包装毛重（磅）', 'weight', 'gross weight']},
+                     'demand_qty': ['调拨需求量', '调拨数量', '数量', '需求数量', 'demand qty', 'qty']},
 }
 
 
@@ -779,14 +759,6 @@ def _validate_alloc_table(path, slot):
 
 def _validate_alloc_demand(path):
     return _validate_alloc_table(path, 'alloc_demand')
-
-
-def _validate_alloc_stock(path):
-    return _validate_alloc_table(path, 'alloc_stock')
-
-
-def _validate_alloc_dims(path):
-    return _validate_alloc_table(path, 'alloc_dims')
 
 
 def _header_preview(path, limit=12):
