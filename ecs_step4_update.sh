@@ -49,7 +49,7 @@ done
 systemctl list-units --type=service --all --no-pager 2>/dev/null | grep -iE 'new|arrival|na\.service' | head -5
 
 say "1. 拉取最新代码"
-mkdir -p "$APP/na" "$APP/templates" "$APP/static/libs" "$APP/redline_app"
+mkdir -p "$APP/na" "$APP/templates" "$APP/static/libs" "$APP/redline_app" "$APP/alloc_app"
 pull() {  # $1=目标相对路径  $2=GitHub 路径
   if curl -fsSL -o "$APP/$1" "$B/$2"; then
     sz=$(stat -c%s "$APP/$1" 2>/dev/null || echo '?')
@@ -73,6 +73,12 @@ pull templates/console_index.html templates/console_index.html   # 界面改版�
 pull static/app.js           static/app.js
 pull static/style.css        static/style.css                  # 2026-11-09 补漏: 阶段0补修的 .pg-actions 失败出口样式
 pull static/libs/jszip.min.js static/libs/jszip.min.js         # 2026-12-03 方案B: 浏览器本地瘦身 xlsx (剥离产品图)
+pull alloc_routes.py         alloc_routes.py                  # 2026-12-16 第6模块: 调拨凑车蓝图（仅 admin）
+pull alloc_app/index.html    alloc_app/index.html             # 2026-12-16 第6模块: 调拨凑车单页
+pull static/loadcalc_engine.js static/loadcalc_engine.js       # 2026-12-16 第6模块: 3D 装箱引擎(原样移植)
+pull static/loadcalc_worker.js static/loadcalc_worker.js       # 2026-12-16 第6模块: Web Worker
+pull static/alloc_adapter.js static/alloc_adapter.js           # 2026-12-16 第6模块: 口径适配层
+pull static/alloc_app.js     static/alloc_app.js              # 2026-12-16 第6模块: 页面/导出
 pull storage.py              storage.py                       # 2026-11-09 首屏提速: OSS Bucket 按线程复用
 pull redline_routes.py       redline_routes.py                 # 2026-11-09 阶段0: 导出兜底链接强制本地化
 pull redline_store.py        redline_store.py                  # 2026-11-09 首屏提速: 轻量 meta 对象分离
@@ -122,7 +128,7 @@ G3=$(count_in "$APP/templates/na_index.html" "ddlNotifyCard")
 [ "$G3" -ge 1 ] && ok "系统设置页已含「DDL 到期提醒设置」卡" || bad "na_index.html 缺少设置卡"
 G4=$(grep -F -o 'v={{ ASSET_VER }}' "$APP/templates/console_index.html" 2>/dev/null | wc -l | tr -d ' ')
 G4=${G4:-0}
-[ "$G4" -eq 7 ] && ok "工作台 iframe 版本号已改为 ASSET_VER 注入（模板 7 处）" || warn "console_index.html 版本号异常 ($G4 处 ASSET_VER，期望 7)，可能是旧版文件"
+[ "$G4" -ge 7 ] && ok "工作台 iframe 版本号已改为 ASSET_VER 注入（模板 $G4 处；含第6项 alloc 入口）" || warn "console_index.html 版本号异常 ($G4 处 ASSET_VER，期望 ≥7)，可能是旧版文件"
 G5=$(count_in "$APP/ddl_notify.py" "def is_workday")
 [ "$G5" -ge 1 ] && ok "ddl_notify.py 已含工作日判断（非工作日静默 / 顺延补发）" || bad "ddl_notify.py 缺少 is_workday，节假日仍会照常发消息"
 G6=$(count_in "$APP/ddl_notify.py" "def group_mentions")
@@ -825,11 +831,11 @@ if [ -f "$APP/alloc_routes.py" ] && [ -f "$APP/app.py" ] \
    && [ -f "$APP/templates/console_index.html" ] && [ -f "$APP/na_routes.py" ]; then
   # ① alloc 文件齐全（后端蓝图 + 前端 5 件，其中 alloc_app.js 为可选内联）
   A1=$(count_in "$APP/alloc_routes.py" "bp = Blueprint('alloc'")
-  F1=0; for f in alloc_app/index.html static/loadcalc_engine.js static/loadcalc_worker.js static/alloc_adapter.js; do
+  F1=0; for f in alloc_app/index.html static/loadcalc_engine.js static/loadcalc_worker.js static/alloc_adapter.js static/alloc_app.js; do
     [ -f "$APP/$f" ] && F1=$((F1+1)) || bad "前端文件缺失: $f"
   done
   [ "$A1" -ge 1 ] && ok "alloc_routes 蓝图存在" || bad "alloc_routes 蓝图缺失"
-  [ "$F1" -eq 4 ] && ok "调拨凑车前端 4 个必需文件齐全（alloc_app.js 可内联）" || bad "前端必需文件不齐($F1/4)"
+  [ "$F1" -eq 5 ] && ok "调拨凑车前端 5 个必需文件齐全" || bad "前端必需文件不齐($F1/5)"
 
   # ② console 侧栏仅 admin 渲染 alloc 入口；sub 视图段不得出现
   N1=$(count_in "$APP/templates/console_index.html" 'data-view="alloc"')
