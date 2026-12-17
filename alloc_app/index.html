@@ -94,9 +94,11 @@
 
     <div class="big-actions">
       <button class="btn lg-btn" id="btnCalc" disabled>开始凑车计算</button>
+      <button class="btn ghost" id="btnRefresh" title="重新上传数据源后点此拉取最新数据，无需刷新整页">刷新数据源</button>
       <button class="btn ghost lg-btn" id="btnExport" disabled>导出最终调拨需求</button>
       <button class="btn ghost" id="btnReset">清空数据（含记忆）</button>
     </div>
+    <div class="sub" id="refreshHint" style="margin-top:-6px">重新上传「需调拨需求/库存/尺寸/转单」后，点「刷新数据源」即可用最新数据重算（不会清空本地人工调整与参数）。</div>
     <div class="prog-box" id="progBox">
       <div class="pg-bar"><div id="pgBar"></div></div>
       <span id="pgText" class="sub">就绪</span>

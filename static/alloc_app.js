@@ -152,7 +152,7 @@
     } catch (e) { runtime.worker = null; }
   }
 
-  function loadBootstrap() {
+  function loadBootstrap(isRefresh) {
     setProgress('正在加载数据源状态…', 8);
     Promise.all([api('/alloc/api/bootstrap?limit=50000'), api('/alloc/api/transfer-groups').catch(function () { return []; })])
       .then(function (r) {
@@ -167,6 +167,14 @@
         runtime.dims = pickRows(b, ['dims', 'dimensions', 'alloc_dims', 'dims_rows']);
         runtime.special = b.special || { ok: true, items: [], count: 0, cleared: false };
         runtime.specialMap = A.buildSpecialMap(runtime.special.items);
+        // 刷新后旧结果失效：清掉内存结果并禁用导出，避免拿旧数据误导出/误核对。
+        if (isRefresh) {
+          runtime.result = null;
+          if ($('#btnExport')) $('#btnExport').disabled = true;
+          if ($('#resultHead')) $('#resultHead').hidden = true;
+          if ($('#resultTabs')) $('#resultTabs').hidden = true;
+          if ($('#allocValidation')) $('#allocValidation').hidden = true;
+        }
         state.bootstrapAt = b.calc_at || b.bootstrap_at || new Date().toISOString();
         saveState();
         renderSources(b);
@@ -179,6 +187,10 @@
           demand: runtime.demand.length, stock: runtime.stock.length,
           dims: runtime.dims.length, groups: runtime.transferGroups.length
         });
+        if (isRefresh) {
+          toast('数据源已刷新：需求 ' + runtime.demand.length + ' / 库存 ' + runtime.stock.length +
+            ' / 尺寸 ' + runtime.dims.length + ' 行，可重新计算', 'ok');
+        }
       })
       .catch(function (e) {
         $('#allocLoading').hidden = true;
@@ -415,13 +427,15 @@
       (byWh['__NOWH__'] || []).forEach(function (l) { /* 缺口由 collectGaps 统一处理 */ });
       var gaps = A.collectGaps(lines, splitResults);
       var summary = A.summary(demand, allCars, gaps);
+      // 调拨后剩余库存快照: 按(SKU,仓)汇总所有车调拨量后扣减, 含未装车SKU; 只算不写回数据源
+      var remaining = A.computeRemainingStock(runtime.stock, allCars, demand);
       var batch = 'DB-' + ymd() + '-' + hhmm();
 
       runtime.result = {
         batch_id: batch, demand: demand, lines: lines, cars: allCars,
         gaps: gaps, summary: summary, params: JSON.parse(JSON.stringify(state.params)),
         opt: opt, calc_at: new Date().toISOString(), dimBySku: dimBySku,
-        splitResults: splitResults,
+        splitResults: splitResults, remaining: remaining,
         special: runtime.special, specialMap: specialMap
       };
       return runtime.result;
@@ -517,8 +531,16 @@
     if (primary) labelsHtml += '<span class="tag ' + (primary.color === 'red' ? 'tag-red' : 'tag-yellow') + '">' + esc(primary.text) + '</span>';
     (L.secondaryLabels || []).forEach(function (x) { labelsHtml += '<span class="tag ' + (x.color === 'red' ? 'tag-red' : 'tag-yellow') + '">' + esc(x.text) + '</span>'; });
     var groupInfo = c.lines[0] ? ('转单组 ' + (c.lines[0].transfer_group_id || '—') + ' · 主SKU ' + (c.lines[0].master_sku || c.lines[0].sku) + (c.lines[0].master_derived ? '（派生·待确认）' : '')) : '';
+    var rem = runtime.result && runtime.result.remaining;
     var rowsHtml = (c.lines || []).map(function (l) {
-      return '<tr><td>' + esc(l.sku) + '</td><td>' + A.utils.qtyOf(l) + '</td><td>' + r2(n(l.unit_volume_m3)) + '</td>' +
+      var volSrc = l.stock_sku || l.sku;
+      var srcTip = (volSrc && volSrc !== l.sku) ? ' title="体积取自库存SKU ' + esc(volSrc) + '"' : '';
+      var whRem = A.lookupWhRemaining(rem, volSrc, l.warehouse_code);
+      var skuRem = A.lookupSkuRemaining(rem, volSrc);
+      return '<tr><td>' + esc(l.sku) + '</td><td>' + A.utils.qtyOf(l) + '</td><td' + srcTip + '>' + r2(n(l.unit_volume_m3)) + '</td>' +
+        '<td>' + esc(volSrc) + '</td>' +
+        '<td title="该SKU在本仓调拨后剩余(原始库存−本仓本次调拨量)">' + (whRem === null ? '—' : whRem) + '</td>' +
+        '<td title="该SKU全部海外仓调拨后总剩余(跨所有仓/车累计)">' + (skuRem === null ? '—' : skuRem) + '</td>' +
         '<td>' + esc(l.pack_type || '标准箱') + '</td><td>' + esc(l.safetyStockUsed || '否') + '</td></tr>';
     }).join('');
 
@@ -547,7 +569,7 @@
       '<span class="verify" data-verify="' + esc(c.truck_no) + '">越界 0 · 重叠 0（引擎校验）</span></div>' +
       '<div class="car-sub">' + esc(groupInfo) + ' · ' + esc(c.warehouse_code) + ' · 策略 ' + esc((c.solve && c.solve.strategy) || '—') + ' · 已尝试同仓并车：' + (c.mergeTried ? '是' : '否') + '</div>' +
       '<div class="car-labels">' + labelsHtml + '</div>' +
-      '<table class="mini-table"><thead><tr><th>SKU</th><th>件数</th><th>单件体积m³</th><th>箱型</th><th>安全库存</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+      '<table class="mini-table"><thead><tr><th>SKU</th><th>件数</th><th>单件体积m³</th><th>体积取数SKU</th><th>本仓剩余</th><th>海外总剩余</th><th>箱型</th><th>安全库存</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
       actionHtml + '</div>';
   }
 
@@ -627,6 +649,11 @@
       });
     });
     $('#btnCalc').addEventListener('click', compute);
+    if ($('#btnRefresh')) $('#btnRefresh').addEventListener('click', function () {
+      if (runtime.computing) { toast('正在计算中，请稍后再刷新', 'warn'); return; }
+      setProgress('正在重新拉取数据源…', 5);
+      loadBootstrap(true);
+    });
     if ($('#btnSpecialAdd')) $('#btnSpecialAdd').addEventListener('click', function () {
       var sp = runtime.special || (runtime.special = { items: [], count: 0, cleared: false });
       sp.items = Array.isArray(sp.items) ? sp.items : [];
@@ -659,6 +686,7 @@
       var wb = XLSX.utils.book_new();
       buildMainSheet(wb, res);
       buildDetailSheet(wb, res);
+      buildRemainingSheet(wb, res);
       buildGapSheet(wb, res);
       buildUnplacedSheet(wb, res);
       buildParamSheet(wb, res);
@@ -679,6 +707,7 @@
 
   function mainRows(res) {
     var rows = [];
+    var rem = res.remaining;
     res.cars.forEach(function (c) {
       c.lines.forEach(function (l) {
         var d = state.decisions[c.truck_no] || {};
@@ -686,10 +715,14 @@
         if (d.anomalyNote) note.push('异常确认：' + d.anomalyNote);
         if (d.exitNote) note.push('发车决策：' + d.exitNote);
         var optimize = A.utils.qtyOf(l) < n(l.demand_qty) && l.status !== '未装车' ? (n(l.demand_qty) - A.utils.qtyOf(l)) : 0;
+        var volSrc = l.stock_sku || l.sku;
+        var whRem = A.lookupWhRemaining(rem, volSrc, l.warehouse_code);
+        var skuRem = A.lookupSkuRemaining(rem, volSrc);
         rows.push({
           '批次号': res.batch_id, '出货仓代码': c.warehouse_code, '出货仓名称': l.warehouse_name || '',
           '车号': c.truck_no, 'SKU': l.sku, '转单组ID(transfer_group_id)': l.transfer_group_id || '',
           '主SKU(master_sku)': l.master_sku || l.sku,
+          '体积取数SKU(stock_sku)': l.stock_sku || l.sku,
           '特殊需求指定仓(special_warehouses)': (l.special_warehouses || []).join('，'),
           '原数量': n(l.demand_qty), '可用量': n(l.available_qty),
           '硬可分配量': n(l.allocatable_qty), '最终数量': A.utils.qtyOf(l),
@@ -699,6 +732,8 @@
           '总毛重lb': r2(A.utils.qtyOf(l) * n(l.unit_gross_weight_lb)), '箱型': l.pack_type || '标准箱',
           '摆放朝向': orientText(l), '装载率%': r2(c.loadRatePct), '是否达标75方': c.truck_meets_min_cbm || '',
           '是否动用安全库存(safety_stock_used)': l.safetyStockUsed || '否', '账面/实装异常标记(volume_anomaly_flag)': c.volume_anomaly_flag || '正常',
+          '调拨后本仓剩余(warehouse_remaining_qty)': whRem === null ? '无该仓记录' : whRem,
+          '调拨后海外仓总剩余(overseas_remaining_qty)': skuRem === null ? 0 : skuRem,
           'status': l.status || '足量满足', 'note': note.join(' | ')
         });
       });
@@ -735,6 +770,31 @@
       });
     });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), '凑车明细');
+  }
+  // 调拨后剩余库存 sheet：按 SKU 列各仓原始/调拨/剩余 + 海外仓总剩余；含未装车SKU(剩余=原始库存)
+  function buildRemainingSheet(wb, res) {
+    var rem = res.remaining || { bySkuWh: {}, bySku: {} };
+    var rows = [];
+    Object.keys(rem.bySku || {}).sort().forEach(function (sku) {
+      var tot = rem.bySku[sku];
+      var whs = rem.bySkuWh[sku] || {};
+      Object.keys(whs).sort().forEach(function (wh) {
+        var w = whs[wh];
+        rows.push({
+          'SKU': sku, '仓库': wh || '（无仓）',
+          '原始库存': w.orig, '本次调拨量': w.used, '调拨后本仓剩余': w.remain,
+          '海外仓原始总库存': tot.orig, '海外仓本次调拨总量': tot.used, '调拨后海外仓总剩余': tot.remain
+        });
+      });
+      if (!Object.keys(whs).length) {
+        rows.push({
+          'SKU': sku, '仓库': '（无库存记录）', '原始库存': 0, '本次调拨量': 0, '调拨后本仓剩余': 0,
+          '海外仓原始总库存': tot.orig, '海外仓本次调拨总量': tot.used, '调拨后海外仓总剩余': tot.remain
+        });
+      }
+    });
+    var ws = XLSX.utils.json_to_sheet(rows, { header: ['SKU', '仓库', '原始库存', '本次调拨量', '调拨后本仓剩余', '海外仓原始总库存', '海外仓本次调拨总量', '调拨后海外仓总剩余'] });
+    XLSX.utils.book_append_sheet(wb, ws, '调拨后剩余库存');
   }
   function buildGapSheet(wb, res) {
     var g = res.gaps, aoa = [['块1 · 库存缺口'], ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口(gap_qty)', '原因']];

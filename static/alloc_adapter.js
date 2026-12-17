@@ -199,6 +199,9 @@
         var a = allocateWithSafety(o.available_qty, remaining);
         var line = Object.assign({}, d, {
           sku: sku,
+          // 2026-12-17: 显式记录「本次实际命中的库存行 SKU」=体积取数来源。
+          // 转单组多个 SKU 各自命中各自的库存行，体积必须各取各的（不取主SKU、不串用同组）。
+          stock_sku: String(o.sku || sku),
           warehouse_code: o.warehouse_code,
           warehouse_name: o.warehouse_name || '',
           available_qty: num(o.available_qty),
@@ -292,8 +295,13 @@
       o.master_derived = !!t.master_derived;
       o.master_label = t.master_label || '';
       o.transfer_group_key = groupKey(o, idx);
-      // 尺寸/重量/几何：优先取需求行携带，否则由 product 尺寸表补（demandBySku）
-      var dim = (demandBySku && demandBySku[o.sku]) || {};
+      // 2026-12-17 口径: 体积/毛重/几何一律取「本行实际命中的库存SKU」(stock_sku)在尺寸表的记录。
+      // 转单组各行各取各的: 用哪个库存SKU的库存, 就取哪个SKU的体积; 绝不取主SKU、不串用同组其它SKU。
+      // 取数优先级: stock_sku(实际出货SKU) → o.sku(需求SKU) → 空; 需求行若自带尺寸则仍优先(人工覆盖)。
+      var volSku = String(o.stock_sku || o.sku || '');
+      var dim = (demandBySku && demandBySku[volSku]) ||
+                (demandBySku && demandBySku[o.sku]) || {};
+      o.volume_source_sku = volSku;   // 留痕: 本行体积取自哪个SKU的尺寸记录（便于核对转单）
       ['h', 'w', 'd', 'hs', 'hl', 'pkg_length_in', 'pkg_width_in', 'pkg_height_in',
        'unit_volume_m3', 'unit_gross_weight_lb', 'irregular_short_in', 'irregular_long_in', 'pack_type'].forEach(function (k) {
         if (o[k] === undefined && dim[k] !== undefined) o[k] = dim[k];
@@ -576,23 +584,34 @@
   }
 
   // ---------- 视图/校验辅助 ----------
+  // 2026-12-17: 校验范围从「全量尺寸表逐行」收窄到「需求实际引用到的 SKU」。
+  // 旧实现遍历 15293 行尺寸表，任何无关行缺体积/毛重就整批拒绝计算；
+  // 而 unit_volume_m3 只对长宽高齐全的行重算、毛重从不重算，无关行缺值属常态。
+  // 新实现只校验需求表引用到的 SKU，并用 SKU 名 + 具体原因报错，便于定位补数。
   function validateData(demand, stock, dims) {
     var errors = [];
     var dimMap = {}; (dims || []).forEach(function (d) { dimMap[String(d.sku)] = d; });
+    var checked = {};   // 同一 SKU 多行需求只校验一次尺寸，避免重复报错
     (demand || []).forEach(function (d, i) {
-      if (!d.sku) errors.push('需求第 ' + (i + 1) + ' 行：SKU 为空');
-      if (!(num(d.demand_qty) > 0)) errors.push('需求第 ' + (i + 1) + ' 行：数量必须>0');
-      if (!dimMap[String(d.sku)]) errors.push('需求第 ' + (i + 1) + ' 行：SKU ' + d.sku + ' 缺尺寸资料');
+      var sku = String(d.sku || '');
+      if (!sku) { errors.push('需求第 ' + (i + 1) + ' 行：SKU 为空'); return; }
+      if (!(num(d.demand_qty) > 0)) errors.push('需求第 ' + (i + 1) + ' 行（' + sku + '）：数量必须>0');
+      if (checked[sku]) return;
+      checked[sku] = 1;
+      var dim = dimMap[sku];
+      if (!dim) {
+        errors.push('需求 SKU ' + sku + '：尺寸表无此 SKU 记录（请检查「SKU尺寸信息」是否漏传/别名不匹配）');
+        return;
+      }
+      if (!(num(dim.unit_volume_m3) > 0))
+        errors.push('需求 SKU ' + sku + '：体积必须>0（Length/Width/Height 缺失导致无法计算，请补全尺寸）');
+      if (!(num(dim.unit_gross_weight_lb) > 0))
+        errors.push('需求 SKU ' + sku + '：毛重必须>0（WeightOz 为空/0，请补全毛重）');
     });
     (stock || []).forEach(function (s, i) {
       if (!(num(s.available_qty) >= 0)) errors.push('库存第 ' + (i + 1) + ' 行：可用量非法');
     });
-    (dims || []).forEach(function (d, i) {
-      ['unit_volume_m3', 'unit_gross_weight_lb'].forEach(function (k) {
-        if (!(num(d[k]) > 0)) errors.push('尺寸第 ' + (i + 1) + ' 行：' + k + ' 必须>0');
-      });
-    });
-    return { valid: errors.length === 0, errors: errors };
+    return { valid: errors.length === 0, errors: errors, checkedSkus: Object.keys(checked).length };
   }
 
   function buildStockBySku(stock) {
@@ -601,6 +620,54 @@
       var k = String(s.sku); (m[k] = m[k] || []).push(cloneLine(s));
     });
     return m;
+  }
+
+  // ---------- 调拨后剩余库存（本次快照，不写回数据源）----------
+  // 口径: 剩余 = 原始库存(available_qty) − 本次实际调拨量(qtyOf, 跨所有车累计)。
+  // 关键: 同一(SKU,仓)可能被拆车到多行/多车, 必须汇总所有车 qty 后再扣, 不能逐行各扣。
+  // stock: 库存清单行(sku/warehouse_code/available_qty, 后端已排除CG平台仓并同仓同SKU求和)
+  // cars: 凑车结果(cars[].lines[] 携 sku/stock_sku/warehouse_code/qtyOf)
+  // demand: 需求行(用于覆盖"有需求但无库存/未装车"的SKU, 其剩余=原始库存或0)
+  function computeRemainingStock(stock, cars, demand) {
+    var origBySkuWh = {}, usedBySkuWh = {}, demandSkus = {};
+    (stock || []).forEach(function (s) {
+      var sku = String(s.sku || ''); if (!sku) return;
+      var wh = String(s.warehouse_code || '');
+      if (!origBySkuWh[sku]) origBySkuWh[sku] = {};
+      origBySkuWh[sku][wh] = num(origBySkuWh[sku][wh]) + num(s.available_qty);
+    });
+    (cars || []).forEach(function (c) {
+      (c.lines || []).forEach(function (l) {
+        var sku = String(l.stock_sku || l.sku || ''); if (!sku) return;
+        var wh = String(l.warehouse_code || '');
+        if (!usedBySkuWh[sku]) usedBySkuWh[sku] = {};
+        usedBySkuWh[sku][wh] = num(usedBySkuWh[sku][wh]) + qtyOf(l);
+      });
+    });
+    (demand || []).forEach(function (d) { var s = String(d.sku || ''); if (s) demandSkus[s] = 1; });
+    Object.keys(origBySkuWh).forEach(function (s) { demandSkus[s] = 1; });
+    var bySkuWh = {}, bySku = {};
+    Object.keys(demandSkus).forEach(function (sku) {
+      var wo = origBySkuWh[sku] || {}, wu = usedBySkuWh[sku] || {};
+      bySkuWh[sku] = {};
+      var origTotal = 0, usedTotal = 0, whs = {};
+      Object.keys(wo).concat(Object.keys(wu)).forEach(function (wh) { whs[wh] = 1; });
+      Object.keys(whs).forEach(function (wh) {
+        var o = num(wo[wh]), u = num(wu[wh]);
+        origTotal += o; usedTotal += u;
+        bySkuWh[sku][wh] = { orig: o, used: u, remain: Math.max(0, o - u) };
+      });
+      bySku[sku] = { orig: origTotal, used: usedTotal, remain: Math.max(0, origTotal - usedTotal) };
+    });
+    return { bySkuWh: bySkuWh, bySku: bySku };
+  }
+  function lookupWhRemaining(info, sku, wh) {
+    var r = info && info.bySkuWh && info.bySkuWh[String(sku || '')] && info.bySkuWh[String(sku || '')][String(wh || '')];
+    return r ? num(r.remain) : null;   // null=无该仓库存记录
+  }
+  function lookupSkuRemaining(info, sku) {
+    var r = info && info.bySku && info.bySku[String(sku || '')];
+    return r ? num(r.remain) : null;
   }
   function buildDimBySku(dims) {
     var m = {};
@@ -626,6 +693,7 @@
     toEngineRows: toEngineRows, splitOverTruck: splitOverTruck, tailCarMerge: tailCarMerge,
     collectGaps: collectGaps, summary: summary, validateData: validateData,
     buildStockBySku: buildStockBySku, buildDimBySku: buildDimBySku, buildSpecialMap: buildSpecialMap,
+    computeRemainingStock: computeRemainingStock, lookupWhRemaining: lookupWhRemaining, lookupSkuRemaining: lookupSkuRemaining,
     applyOptimize: applyOptimize,
     utils: { num: num, r2: r2, sum: sum, qtyOf: qtyOf, cloneLine: cloneLine }
   };

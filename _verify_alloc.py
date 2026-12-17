@@ -644,6 +644,140 @@ except Exception as e:
     ck('E-03', '特殊需求API读写/清空/平台仓拒绝/守卫', False, 'EXC %s' % e)
 
 # =====================================================================
+# F 系列（2026-12-17）：转单体积各取各的 + 校验范围收窄 + 刷新数据源
+# =====================================================================
+try:
+    # F-01: selectWarehouse 出货行显式带 stock_sku；转单两行各按自身库存SKU取体积，互不串用。
+    js_f01 = (
+        "var demand=[{sku:'A',demand_qty:3},{sku:'B',demand_qty:2}];"
+        "var stock={A:[{sku:'A',warehouse_code:'LAX',available_qty:100}],"
+        "B:[{sku:'B',warehouse_code:'LAX',available_qty:100}]};"
+        "var lines=A.selectWarehouse(demand,stock,{});"
+        "var map={A:{unit_volume_m3:1.5,unit_gross_weight_lb:10,h:10,w:10,d:10},"
+        "B:{unit_volume_m3:0.8,unit_gross_weight_lb:6,h:8,w:8,d:8}};"
+        "var byWh=A.mergeForTruck(lines,{},map);"
+        "var out=[];Object.keys(byWh).forEach(function(wh){byWh[wh].forEach(function(l){"
+        "out.push({sku:l.sku,stock_sku:l.stock_sku,vol:l.unit_volume_m3,"
+        "src:l.volume_source_sku});});});"
+        "console.log(JSON.stringify(out));"
+    )
+    r = run_node(js_f01)
+    bySku = {x['sku']: x for x in r} if isinstance(r, list) else {}
+    a_ok = bySku.get('A', {}).get('vol') == 1.5 and bySku.get('A', {}).get('stock_sku') == 'A'
+    b_ok = bySku.get('B', {}).get('vol') == 0.8 and bySku.get('B', {}).get('stock_sku') == 'B'
+    ck('F-01', '转单各行体积按自身库存SKU各取各的', a_ok and b_ok, r)
+except Exception as e:
+    ck('F-01', '转单各行体积按自身库存SKU各取各的', False, 'EXC %s' % e)
+
+try:
+    # F-02: 校验只针对需求引用的SKU——无关尺寸行缺体积/毛重不得报错；需求SKU缺值必须报SKU名。
+    js_f02 = (
+        "var demand=[{sku:'NEED',demand_qty:1}];"
+        "var dims=[{sku:'NEED',unit_volume_m3:2,unit_gross_weight_lb:10},"
+        "{sku:'JUNK1',unit_volume_m3:0,unit_gross_weight_lb:0},"
+        "{sku:'JUNK2',unit_volume_m3:0,unit_gross_weight_lb:0}];"
+        "var ok=A.validateData(demand,[],dims);"
+        "var badDims=[{sku:'NEED',unit_volume_m3:0,unit_gross_weight_lb:0}];"
+        "var bad=A.validateData(demand,[],badDims);"
+        "console.log(JSON.stringify({ok:ok,bad:bad}));"
+    )
+    r = run_node(js_f02)
+    ok_valid = r['ok']['valid'] is True
+    bad_valid = r['bad']['valid'] is False
+    names_sku = all('NEED' in e for e in r['bad']['errors'])
+    no_junk = not any('JUNK' in e for e in r['ok']['errors'])
+    ck('F-02', '校验只查需求SKU(无关行免检/缺值报SKU名)',
+       ok_valid and bad_valid and names_sku and no_junk, r)
+except Exception as e:
+    ck('F-02', '校验只查需求SKU(无关行免检/缺值报SKU名)', False, 'EXC %s' % e)
+
+try:
+    # F-03: 页面含刷新数据源按钮 + JS 重新拉取后清旧结果。
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    has_btn = 'id="btnRefresh"' in html
+    has_bind = "btnRefresh').addEventListener" in js
+    clears_result = 'runtime.result = null' in js and 'if (isRefresh)' in js
+    ck('F-03', '刷新数据源按钮+重拉数据+清旧结果',
+       has_btn and has_bind and clears_result,
+       {'btn': has_btn, 'bind': has_bind, 'clear': clears_result})
+except Exception as e:
+    ck('F-03', '刷新数据源按钮+重拉数据+清旧结果', False, 'EXC %s' % e)
+
+# =====================================================================
+# G 系列（2026-12-17）：调拨后剩余库存（原始库存−跨车累计调拨量，含未装车SKU）
+# =====================================================================
+try:
+    # G-01: 基础——原始库存100调拨30剩70；跨仓总剩余=各仓剩余之和；未装车SKU剩余=原始库存。
+    js_g01 = (
+        "var stock=[{sku:'A',warehouse_code:'LAX',available_qty:100},"
+        "{sku:'A',warehouse_code:'DAL',available_qty:50},"
+        "{sku:'B',warehouse_code:'LAX',available_qty:80}];"
+        "var cars=[{lines:[{sku:'A',stock_sku:'A',warehouse_code:'LAX',final_qty:30}]}];"
+        "var demand=[{sku:'A',demand_qty:30},{sku:'B',demand_qty:10},{sku:'C',demand_qty:5}];"
+        "var rem=A.computeRemainingStock(stock,cars,demand);"
+        "console.log(JSON.stringify({"
+        "lax:A.lookupWhRemaining(rem,'A','LAX'),"
+        "dal:A.lookupWhRemaining(rem,'A','DAL'),"
+        "aTot:A.lookupSkuRemaining(rem,'A'),"
+        "bTot:A.lookupSkuRemaining(rem,'B'),"
+        "cTot:A.lookupSkuRemaining(rem,'C')}));"
+    )
+    r = run_node(js_g01)
+    ok = (r['lax'] == 70 and r['dal'] == 50 and r['aTot'] == 120 and
+          r['bTot'] == 80 and r['cTot'] == 0)
+    ck('G-01', '剩余库存基础扣减+跨仓汇总+无货SKU', ok, r)
+except Exception as e:
+    ck('G-01', '剩余库存基础扣减+跨仓汇总+无货SKU', False, 'EXC %s' % e)
+
+try:
+    # G-02: 拆车多车——同一SKU同仓调拨量被拆到两车(30=20+10)，只扣总量一次，剩70(不是80/90)。
+    js_g02 = (
+        "var stock=[{sku:'A',warehouse_code:'LAX',available_qty:100}];"
+        "var cars=["
+        "{lines:[{sku:'A',stock_sku:'A',warehouse_code:'LAX',final_qty:20}]},"
+        "{lines:[{sku:'A',stock_sku:'A',warehouse_code:'LAX',final_qty:10}]}];"
+        "var rem=A.computeRemainingStock(stock,cars,[{sku:'A',demand_qty:30}]);"
+        "console.log(JSON.stringify({lax:A.lookupWhRemaining(rem,'A','LAX'),"
+        "tot:A.lookupSkuRemaining(rem,'A'),used:rem.bySku.A.used}));"
+    )
+    r = run_node(js_g02)
+    ok = (r['lax'] == 70 and r['tot'] == 70 and r['used'] == 30)
+    ck('G-02', '拆车多车同SKU同仓只扣总量一次', ok, r)
+except Exception as e:
+    ck('G-02', '拆车多车同SKU同仓只扣总量一次', False, 'EXC %s' % e)
+
+try:
+    # G-03: 剩余不为负(调拨量>原始库存时兜底0)，lookup 无记录返回null。
+    js_g03 = (
+        "var stock=[{sku:'A',warehouse_code:'LAX',available_qty:10}];"
+        "var cars=[{lines:[{sku:'A',stock_sku:'A',warehouse_code:'LAX',final_qty:25}]}];"
+        "var rem=A.computeRemainingStock(stock,cars,[]);"
+        "console.log(JSON.stringify({lax:A.lookupWhRemaining(rem,'A','LAX'),"
+        "none:A.lookupWhRemaining(rem,'X','LAX'),noneSku:A.lookupSkuRemaining(rem,'X')}));"
+    )
+    r = run_node(js_g03)
+    ok = (r['lax'] == 0 and r['none'] is None and r['noneSku'] is None)
+    ck('G-03', '剩余不为负+无记录返回null', ok, r)
+except Exception as e:
+    ck('G-03', '剩余不为负+无记录返回null', False, 'EXC %s' % e)
+
+try:
+    # G-04: 页面车卡两列 + 导出主表两列 + 新 sheet 已接线。
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    car_cols = '本仓剩余' in js and '海外总剩余' in js
+    main_cols = '调拨后本仓剩余(warehouse_remaining_qty)' in js and '调拨后海外仓总剩余(overseas_remaining_qty)' in js
+    sheet = 'buildRemainingSheet' in js and "'调拨后剩余库存'" in js and 'buildRemainingSheet(wb, res)' in js
+    wired = 'A.computeRemainingStock(runtime.stock, allCars, demand)' in js
+    fn = 'computeRemainingStock' in ad and 'lookupWhRemaining' in ad
+    ck('G-04', '页面车卡+导出主表+新sheet+挂接计算',
+       car_cols and main_cols and sheet and wired and fn,
+       {'car': car_cols, 'main': main_cols, 'sheet': sheet, 'wired': wired, 'fn': fn})
+except Exception as e:
+    ck('G-04', '页面车卡+导出主表+新sheet+挂接计算', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:
