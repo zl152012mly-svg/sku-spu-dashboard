@@ -913,6 +913,24 @@ J5=$(count_in "$APP/static/alloc_app.js" "preferFill: state.params.prefer_fill_t
 [ "$J3" -ge 1 ] && [ "$J4" -ge 1 ] && [ "$J5" -ge 1 ] && ok "默认开+页面开关+计算传入已部署" || bad "凑满开关未接通"
 echo "  提示: 调拨页参数区「优先凑满选仓」默认勾选；关掉跑一次可对比旧逻辑。"
 
+say "4.46 调拨看板/异常页/导出4表（2026-12-17）"
+K1=$(count_in "$APP/static/alloc_adapter.js" "function buildBoardModel")
+K2=$(count_in "$APP/static/alloc_adapter.js" "function boardSummary")
+K3=$(count_in "$APP/static/alloc_adapter.js" "function boardToLines")
+K4=$(count_in "$APP/static/alloc_app.js" "function renderBoard")
+K5=$(count_in "$APP/static/alloc_app.js" "function recomputeFromBoard")
+K6=$(count_in "$APP/alloc_app/index.html" 'id="boardHost"')
+K7=$(count_in "$APP/static/alloc_app.js" "function buildBoardSheet")
+K8=$(count_in "$APP/static/alloc_app.js" "本仓调拨数量")
+K9=$(count_in "$APP/static/alloc_app.js" "reason_text")
+K10=$(count_in "$APP/static/alloc_app.js" "function renderSpecialDiag")
+[ "$K1" -ge 1 ] && [ "$K2" -ge 1 ] && [ "$K3" -ge 1 ] && ok "看板模型/校验/转lines 纯函数已部署" || bad "看板适配层缺失"
+[ "$K4" -ge 1 ] && [ "$K5" -ge 1 ] && [ "$K6" -ge 1 ] && ok "可编辑调拨看板页面+按看板重算已部署" || bad "看板前端缺失"
+[ "$K7" -ge 1 ] && [ "$K8" -ge 1 ] && ok "导出精简4表(看板/明细)已部署" || bad "导出4表未生效"
+[ "$K9" -ge 1 ] && ok "异常页大白话原因(reason_text)已部署" || bad "异常页原因文案缺失"
+[ "$K10" -ge 1 ] && ok "特殊需求清单仓库核对诊断已部署" || bad "特殊清单核对缺失"
+echo "  提示: 调拨页新增「调拨看板」页签：改单元格后可点「按看板重算凑车」；特殊指定仓之外/无库存仓显示🔒不可编辑；导出为4个表。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

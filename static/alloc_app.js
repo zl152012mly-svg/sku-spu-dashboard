@@ -52,7 +52,9 @@
   }
 
   var runtime = { bootstrap: null, transferGroups: [], result: null, engine: null, worker: null, computing: false,
-                  special: null, specialMap: {} };
+                  special: null, specialMap: {},
+                  board: null,   // { model, draft, dirty, mode } 看板模型 + 可编辑草稿
+                  validationErrors: null };
 
   // ---------- 埋点 ----------
   function emit(name, props) {
@@ -170,6 +172,7 @@
         // 刷新后旧结果失效：清掉内存结果并禁用导出，避免拿旧数据误导出/误核对。
         if (isRefresh) {
           runtime.result = null;
+          runtime.board = null;
           if ($('#btnExport')) $('#btnExport').disabled = true;
           if ($('#resultHead')) $('#resultHead').hidden = true;
           if ($('#resultTabs')) $('#resultTabs').hidden = true;
@@ -251,8 +254,53 @@
 
   // ---------- 特殊需求指定仓（服务端共享，可编辑） ----------
   function splitWarehouses(text) {
-    return String(text == null ? '' : text).split(/[,，、;；\s]+/)
+    return String(text == null ? '' : text).split(/[,，、;；\/|｜\s]+/)
       .map(function (x) { return x.trim(); }).filter(function (x) { return !!x; });
+  }
+  // 特殊清单核对：把「指定仓写错 / 指定仓没库存 / 货其实在别的仓」直接标出来，
+  // 避免算完只看到一句「特殊需求指定仓无库存」不知道原因。
+  function renderSpecialDiag(items) {
+    var el = $('#specialDiag'); if (!el) return;
+    if (!items || !items.length) { el.innerHTML = ''; el.hidden = true; return; }
+    var sb = {}, whSet = {};
+    (runtime.stock || []).forEach(function (s) {
+      var sku = String(s.sku || ''); if (!sku) return;
+      var o = { wh: String(s.warehouse_code || ''), qty: n(s.available_qty) };
+      (sb[sku] = sb[sku] || []).push(o);
+      if (o.wh) whSet[A.whKey(o.wh)] = 1;
+    });
+    var lines = [];
+    items.forEach(function (it) {
+      var sku = String(it.sku || '').trim(); if (!sku) return;
+      var whs = (it.warehouses || []).filter(function (w) { return String(w || '').trim(); });
+      if (!whs.length) return;
+      var offers = sb[sku] || [];
+      var unknown = whs.filter(function (w) { return !whSet[A.whKey(w)]; });
+      var dist = offers.filter(function (o) { return o.qty > 0; })
+        .sort(function (a, b) { return b.qty - a.qty; });
+      var allowKeys = {}; whs.forEach(function (w) { allowKeys[A.whKey(w)] = 1; });
+      var hit = offers.filter(function (o) { return allowKeys[A.whKey(o.wh)] && o.qty > 0; });
+      var msgs = [];
+      if (!offers.length) msgs.push('库存表里没有这个 SKU 的记录');
+      if (unknown.length) msgs.push('指定仓「' + unknown.join('、') + '」不在库存表仓库列表中（可能写错）');
+      if (offers.length && !hit.length) {
+        msgs.push('指定仓当前没有该 SKU 库存' + (dist.length
+          ? '；该 SKU 实际有库存的仓：' + dist.map(function (o) { return o.wh + ' ' + o.qty + '件'; }).join('、')
+          : '（库存清单里该 SKU 无可调拨库存，已排除平台仓）'));
+      } else if (hit.length && hit.every(function (o) { return o.qty <= 5; })) {
+        msgs.push('指定仓库存 ≤5 件（硬底线内，无法调拨）；该SKU库存分布：' +
+          dist.map(function (o) { return o.wh + ' ' + o.qty + '件'; }).join('、'));
+      }
+      if (msgs.length) lines.push('<div>• <b>' + esc(sku) + '</b>：' + esc(msgs.join('；')) + '</div>');
+    });
+    if (!lines.length) {
+      el.className = 'sp-diag ok';
+      el.innerHTML = '✔ 特殊需求清单已逐条核对：SKU 在指定仓均有可调拨库存。';
+      el.hidden = false; return;
+    }
+    el.className = 'sp-diag';
+    el.innerHTML = '<b>特殊需求清单核对（按当前库存数据）：</b>' + lines.join('');
+    el.hidden = false;
   }
   function renderSpecial() {
     var sp = runtime.special || { items: [], count: 0 };
@@ -271,17 +319,23 @@
       cleared.hidden = !sp.cleared;
       if (sp.cleared) cleared.textContent = '需求表已更新（' + (sp.clear_reason || '') + '），特殊需求清单已自动清空，请重新维护特殊品。';
     }
+    // 仓库候选（来自当前库存表的仓库编码），减少手输写错
+    var whs = {};
+    (runtime.stock || []).forEach(function (s) { if (s.warehouse_code) whs[String(s.warehouse_code)] = 1; });
+    var whList = Object.keys(whs).sort();
+    var dl = '<datalist id="allocWhList">' + whList.map(function (w) { return '<option value="' + esc(w) + '">'; }).join('') + '</datalist>';
     var host = $('#specialHost'); if (!host) return;
     if (!items.length) {
-      host.innerHTML = '<div class="special-empty">清单为空；若有特殊品，点「+ 新增一行」维护 SKU 与指定仓。</div>';
+      host.innerHTML = dl + '<div class="special-empty">清单为空；若有特殊品，点「+ 新增一行」维护 SKU 与指定仓。</div>';
+      renderSpecialDiag(items);
       return;
     }
-    host.innerHTML = '<table class="special-table"><thead><tr>' +
-      '<th class="col-sku">SKU</th><th class="col-wh">指定出货仓（多个用逗号分隔）</th><th class="col-act">操作</th>' +
+    host.innerHTML = dl + '<table class="special-table"><thead><tr>' +
+      '<th class="col-sku">SKU</th><th class="col-wh">指定出货仓（多个用逗号分隔，可从下拉选）</th><th class="col-act">操作</th>' +
       '</tr></thead><tbody>' + items.map(function (it, i) {
         return '<tr data-row="' + i + '">' +
           '<td><input type="text" class="sp-sku" value="' + esc(it.sku) + '" placeholder="SKU"></td>' +
-          '<td><input type="text" class="sp-wh" value="' + esc((it.warehouses || []).join('，')) + '" placeholder="如 LAX，SFO"></td>' +
+          '<td><input type="text" class="sp-wh" list="allocWhList" value="' + esc((it.warehouses || []).join('，')) + '" placeholder="如 KH-HOU-LC05，KH-LA-JD05"></td>' +
           '<td><button type="button" class="btn sm ghost" data-act="sp-del" data-row="' + i + '">删除</button></td></tr>';
       }).join('') + '</tbody></table>';
     $$('[data-act="sp-del"]', host).forEach(function (btn) {
@@ -293,6 +347,7 @@
         toast('已删除该行，点「保存清单」后生效', 'warn');
       });
     });
+    renderSpecialDiag(items);
   }
   function saveSpecial() {
     var host = $('#specialHost'); if (!host) return;
@@ -409,6 +464,13 @@
   }
 
   // ---------- 计算编排 ----------
+  function decorateDemand(specialMap) {
+    return applyManualToDemand().map(function (d) {
+      var ws = specialMap[d.sku] || [];
+      return Object.assign({}, d, { special_warehouses: ws, special_restricted: ws.length > 0 });
+    });
+  }
+
   function compute() {
     if (runtime.computing) return;
     runtime.computing = true; $('#btnCalc').disabled = true;
@@ -420,10 +482,8 @@
 
     Promise.resolve().then(function () {
       setProgress('正在校验数据…', 12);
-      var demand = applyManualToDemand().map(function (d) {
-        var ws = specialMap[d.sku] || [];
-        return Object.assign({}, d, { special_warehouses: ws, special_restricted: ws.length > 0 });
-      });
+      setupValidationHidden();
+      var demand = decorateDemand(specialMap);
       var val = A.validateData(demand, runtime.stock, runtime.dims);
       if (!val.valid) { runtime.validationErrors = val.errors; throw new Error('VALIDATION'); }
 
@@ -432,71 +492,126 @@
       var dimBySku = A.buildDimBySku(runtime.dims);
       var preferFill = state.params.prefer_fill_truck !== false;
       var lines = A.selectWarehouse(demand, stockBySku, specialMap, dimBySku, { preferFill: preferFill });
-
-      setProgress('正在按转单组归并…', 44);
-      var idx = A.buildTransferIndex(runtime.transferGroups);
-      var byWh = A.mergeForTruck(lines, idx, dimBySku);
-
-      setProgress('正在按仓凑车并做 3D 实装测算…', 62);
-      var opt = truckOpt();
-      var allCars = [], splitResults = [];
-      Object.keys(byWh).forEach(function (wh) {
-        if (wh === '__NOWH__') return;
-        var sr = A.splitOverTruck(byWh[wh], opt, {
-          engine: runtime.engine, warehouse_code: wh, truckPrefix: wh, maxIter: 2000
-        });
-        splitResults.push(Object.assign({ warehouse_code: wh }, sr));
-        var merged = A.tailCarMerge(sr.cars, {
-          engine: runtime.engine, opt: opt, warehouse_code: wh,
-          emit: emit, maxIter: 2000
-        });
-        merged.cars.forEach(function (c) {
-          var labels = c.labels || A.labelForCar(c.bookVol, c.placedVol);
-          c.labels = labels;
-          c.volume_anomaly_flag = labels.volume_anomaly_flag;
-          c.truck_meets_min_cbm = labels.truck_meets_min_cbm;
-          c.exits = labels.exits; c.needsTwoStepNotes = labels.needsTwoStepNotes;
-          c.mergeTried = c.mergeTried || merged.mergeTried;
-        });
-        allCars = allCars.concat(merged.cars);
-      });
-
-      setProgress('正在汇总缺口与异常…', 84);
-      // 无货/仅安全库存行也要在结果中体现
-      (byWh['__NOWH__'] || []).forEach(function (l) { /* 缺口由 collectGaps 统一处理 */ });
-      var gaps = A.collectGaps(lines, splitResults);
-      var summary = A.summary(demand, allCars, gaps);
-      // 调拨后剩余库存快照: 按(SKU,仓)汇总所有车调拨量后扣减, 含未装车SKU; 只算不写回数据源
-      var remaining = A.computeRemainingStock(runtime.stock, allCars, demand);
-      var batch = 'DB-' + ymd() + '-' + hhmm();
-
-      runtime.result = {
-        batch_id: batch, demand: demand, lines: lines, cars: allCars,
-        gaps: gaps, summary: summary, params: JSON.parse(JSON.stringify(state.params)),
-        opt: opt, calc_at: new Date().toISOString(), dimBySku: dimBySku,
-        splitResults: splitResults, remaining: remaining,
-        special: runtime.special, specialMap: specialMap
-      };
-      return runtime.result;
+      return finishPlan(demand, lines, stockBySku, dimBySku, specialMap, { mode: 'auto' });
     }).then(function (res) {
-      setProgress('计算完成', 100);
-      renderResult(res);
-      var dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
-      emit('transfer_calc_success', { cars: res.summary.carCount, gaps: res.summary.gapItems, ms: Math.round(dt) });
-      runtime.computing = false; $('#btnCalc').disabled = false;
-      postSnapshot(res);
-      verifyWithWorker(res);
+      afterCompute(res, t0, 'auto');
     }).catch(function (e) {
-      runtime.computing = false; $('#btnCalc').disabled = false;
-      setProgress('', 0);
-      if (e && e.message === 'VALIDATION') {
-        $('#allocValidation').hidden = false;
-        $('#allocValidationList').innerHTML = '<li>' + (runtime.validationErrors || []).map(esc).join('</li><li>') + '</li>';
-        toast('数据校验未通过，请修正后重试', 'warn');
-      } else {
-        toast('计算失败：' + (e && e.message ? e.message : e), 'err');
-      }
-      emit('transfer_calc_fail', { reason: (e && e.message) || String(e) });
+      computeFailed(e);
+    });
+  }
+
+  // 公共收尾：选仓 lines（自动或看板人工）→ 转单归并 → 拆车/尾车合并 → 缺口/剩余/看板模型
+  function finishPlan(demand, lines, stockBySku, dimBySku, specialMap, meta) {
+    setProgress('正在按转单组归并…', 44);
+    var idx = A.buildTransferIndex(runtime.transferGroups);
+    var byWh = A.mergeForTruck(lines, idx, dimBySku);
+
+    setProgress('正在按仓凑车并做 3D 实装测算…', 62);
+    var opt = truckOpt();
+    var allCars = [], splitResults = [];
+    Object.keys(byWh).forEach(function (wh) {
+      if (wh === '__NOWH__') return;
+      var sr = A.splitOverTruck(byWh[wh], opt, {
+        engine: runtime.engine, warehouse_code: wh, truckPrefix: wh, maxIter: 2000
+      });
+      splitResults.push(Object.assign({ warehouse_code: wh }, sr));
+      var merged = A.tailCarMerge(sr.cars, {
+        engine: runtime.engine, opt: opt, warehouse_code: wh,
+        emit: emit, maxIter: 2000
+      });
+      merged.cars.forEach(function (c) {
+        var labels = c.labels || A.labelForCar(c.bookVol, c.placedVol);
+        c.labels = labels;
+        c.volume_anomaly_flag = labels.volume_anomaly_flag;
+        c.truck_meets_min_cbm = labels.truck_meets_min_cbm;
+        c.exits = labels.exits; c.needsTwoStepNotes = labels.needsTwoStepNotes;
+        c.mergeTried = c.mergeTried || merged.mergeTried;
+      });
+      allCars = allCars.concat(merged.cars);
+    });
+
+    setProgress('正在汇总缺口与异常…', 84);
+    var gaps = A.collectGaps(demand, lines, splitResults, stockBySku, specialMap);
+    var summary = A.summary(demand, allCars, gaps);
+    // 调拨后剩余库存快照: 按(SKU,仓)汇总所有车调拨量后扣减, 含未装车SKU; 只算不写回数据源
+    var remaining = A.computeRemainingStock(runtime.stock, allCars, demand);
+    var batch = 'DB-' + ymd() + '-' + hhmm();
+    // 调拨看板模型 + 初始草稿（行=需求SKU，列=涉及仓库）
+    var model = A.buildBoardModel(demand, lines, runtime.stock, specialMap, dimBySku);
+    var draft = A.boardDraftFromLines(model, lines);
+    var mode = (meta && meta.mode) || 'auto';
+    var draftSnap = JSON.parse(JSON.stringify(draft));
+    runtime.board = { model: model, draft: JSON.parse(JSON.stringify(draft)), dirty: false, mode: mode };
+
+    var res = {
+      batch_id: batch, demand: demand, lines: lines, cars: allCars,
+      gaps: gaps, summary: summary, params: JSON.parse(JSON.stringify(state.params)),
+      opt: opt, calc_at: new Date().toISOString(), dimBySku: dimBySku,
+      splitResults: splitResults, remaining: remaining,
+      special: runtime.special, specialMap: specialMap, stockBySku: stockBySku,
+      board: { model: model, draft: draftSnap },
+      plan_mode: mode
+    };
+    return res;
+  }
+
+  function afterCompute(res, t0, mode) {
+    setProgress('计算完成', 100);
+    runtime.result = res;
+    renderResult(res);
+    var dt = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
+    emit('transfer_calc_success', { cars: res.summary.carCount, gaps: res.summary.gapItems, ms: Math.round(dt), mode: mode });
+    runtime.computing = false; $('#btnCalc').disabled = false;
+    postSnapshot(res);
+    verifyWithWorker(res);
+  }
+
+  function computeFailed(e) {
+    runtime.computing = false; $('#btnCalc').disabled = false;
+    setProgress('', 0);
+    if (e && e.message === 'VALIDATION') {
+      $('#allocValidation').hidden = false;
+      $('#allocValidationList').innerHTML = '<li>' + (runtime.validationErrors || []).map(esc).join('</li><li>') + '</li>';
+      toast('数据校验未通过，请修正后重试', 'warn');
+    } else {
+      toast('计算失败：' + (e && e.message ? e.message : e), 'err');
+    }
+    emit('transfer_calc_fail', { reason: (e && e.message) || String(e) });
+  }
+  function setupValidationHidden() { var el = $('#allocValidation'); if (el) el.hidden = true; }
+
+  // 「按看板重算凑车」：把看板草稿当作分配方案（不再自动选仓），重跑归并/拆车/3D/缺口/导出
+  function recomputeFromBoard() {
+    if (runtime.computing) return;
+    var res = runtime.result, b = runtime.board;
+    if (!res || !b) { toast('请先点「开始凑车计算」', 'warn'); return; }
+    var sm = A.boardSummary(b.model, b.draft);
+    if (sm.totals.lockedCells > 0) {
+      toast('有不可调拨的仓被填了数量（特殊需求指定仓之外 / 无库存仓），请改回 0', 'warn'); return;
+    }
+    if (sm.totals.overStockCells > 0) {
+      toast('有 ' + sm.totals.overStockCells + ' 格超过可调拨库存（原始库存−硬底5），请先修正标红格', 'warn'); return;
+    }
+    if (sm.totals.excess > 0) {
+      toast('提示：合计超出需求 ' + sm.totals.excess + ' 件（已标红，仍按看板数量重算）', 'warn');
+    }
+    runtime.computing = true; $('#btnCalc').disabled = true;
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var specialMap = res.specialMap || runtime.specialMap;
+    var demand = res.demand;
+    var stockBySku = res.stockBySku || A.buildStockBySku(runtime.stock);
+    var dimBySku = res.dimBySku || A.buildDimBySku(runtime.dims);
+    var lines = A.boardToLines(demand, b.model, b.draft);
+    setProgress('正在按看板分配重算凑车…', 30);
+    setupValidationHidden();
+    Promise.resolve().then(function () {
+      return finishPlan(demand, lines, stockBySku, dimBySku, specialMap, { mode: 'manual' });
+    }).then(function (out) {
+      afterCompute(out, t0, 'manual');
+      emit('transfer_board_recompute', { cars: out.summary.carCount, rows: out.board.model.rows.length });
+      toast('已按看板数量重算凑车', 'ok');
+    }).catch(function (e) {
+      computeFailed(e);
     });
   }
 
@@ -533,6 +648,12 @@
   }
 
   // ---------- 结果渲染 ----------
+  function switchTab(t) {
+    $$('.tab-btn').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
+    var panes = { board: '#pane-board', cars: '#pane-cars', gaps: '#pane-gaps', params: '#pane-params' };
+    Object.keys(panes).forEach(function (k) { var el = $(panes[k]); if (el) el.hidden = (k !== t); });
+  }
+
   function renderResult(res) {
     $('#allocValidation').hidden = true;
     $('#resultHead').hidden = false;
@@ -540,8 +661,9 @@
     $('#btnExport').disabled = false;
     var s = res.summary;
     $('#conclusion').innerHTML =
+      (res.plan_mode === 'manual' ? '<span class="tag tag-yellow">当前方案：看板人工调整后重算</span> ' : '<span class="tag tag-green">当前方案：自动选仓</span> ') +
       '共需 <b>' + s.demandQty + '</b> 件 · 共 <b>' + s.carCount + '</b> 车 · 账面达标 <b class="good">' + s.bookReachedCars + '</b> 车 · ' +
-      '缺货 <b class="bad">' + s.gapItems + '</b> 项 · 装不下 <b class="bad">' + s.unplacedItems + '</b> 项 · ' +
+      '未满足 <b class="bad">' + s.gapItems + '</b> 个 SKU · 装不下 <b class="bad">' + s.unplacedItems + '</b> 项 · ' +
       '动用安全库存 <b class="warn-t">' + s.safetyUsedRows + '</b> 行 · ' +
       '特殊需求 <b>' + (s.specialRestrictedRows || 0) + '</b> SKU';
 
@@ -554,12 +676,15 @@
       byWh[wh].forEach(function (c) { html += carCard(c); });
       html += '</div></details>';
     });
-    if (!res.cars.length) html = '<div class="empty">暂无可装车需求（全部需求为缺口或未装车，详见「缺口与异常」页签）</div>';
+    if (!res.cars.length) html = '<div class="empty">暂无可装车需求（全部需求为缺口或未装车，详见「调拨看板 / 缺口与异常」页签）</div>';
     $('#carHost').innerHTML = html;
 
     bindCarActions(res);
+    renderBoard(res);
     renderGaps(res);
     renderParamsSnapshot(res);
+    // 默认停在「调拨看板」：一眼看清 SKU×仓库 调拨量/剩余/缺口
+    switchTab('board');
   }
 
   function carCard(c) {
@@ -612,16 +737,208 @@
       actionHtml + '</div>';
   }
 
+  // ---------- 调拨看板（SKU × 仓库矩阵，可编辑）----------
+  function gapLabelOf(res, sku) {
+    var out = null;
+    ((res && res.gaps && res.gaps.stockGap) || []).forEach(function (g) { if (g.sku === sku) out = g; });
+    return out;
+  }
+  function renderBoard(res) {
+    var host = $('#boardHost'); if (!host) return;
+    var b = runtime.board;
+    if (!b || !res) { host.innerHTML = ''; return; }
+    var model = b.model, draft = b.draft;
+    var sum = A.boardSummary(model, draft);
+    var whs = model.warehouses || [];
+    var html = '<div class="board-bar">' +
+      '<div class="board-stat" id="boardStat"></div>' +
+      '<button class="btn sm" id="btnBoardRecompute" type="button" title="按看板当前填写的各仓调拨数量重跑拆车/3D/缺口/导出">按看板重算凑车</button>' +
+      '<button class="btn sm ghost" id="btnBoardAuto" type="button" title="丢弃看板手改，按参数重新自动选仓">重新自动选仓</button>' +
+      '<span class="hint" id="boardDirtyHint"></span></div>' +
+      '<div class="hint" style="margin:2px 0 8px">直接改单元格 = 改这个 SKU 在该仓的调拨数量；<b>锁图标</b> = 不可调拨（特殊需求指定仓之外的仓，或无库存仓）；' +
+      '每格上限 = 原始库存 − 5 件硬底（超了标红且不能重算）；某 SKU 合计超需求会标红提示但仍可继续（按你 2026-12-17 确认）；改完必须点「按看板重算凑车」才更新车次与导出。</div>' +
+      '<div class="board-wrap"><table class="board-table" id="boardTable"><thead><tr>' +
+      '<th class="bc-sku">SKU</th><th class="bc-num">单件体积m³</th><th class="bc-num">需求</th>' +
+      '<th class="bc-num">已分配</th><th class="bc-num">未满足</th><th class="bc-num">超出</th>' +
+      '<th class="bc-note">说明 / 特殊指定仓</th>' +
+      whs.map(function (wh) {
+        var st = (model.warehouse_stat && model.warehouse_stat[wh]) || {};
+        return '<th class="bc-wh" title="' + esc((model.names && model.names[wh]) || '') + '">' + esc(wh) +
+          '<div class="sub">需求涉及库存 ' + r2(n(st.stock)) + ' 件</div></th>';
+      }).join('') + '</tr></thead><tbody>';
+    model.rows.forEach(function (r) {
+      var s = sum.rows[r.sku] || { cells: {}, alloc: 0, gap: r.demand_qty, excess: 0, cell_status: {} };
+      var gapInfo = gapLabelOf(res, r.sku);
+      var note = '';
+      if (s.excess > 0) note = '<span class="bad">超出需求 ' + s.excess + ' 件</span>';
+      else if (s.gap > 0) note = '<span class="warn-t">缺 ' + s.gap + ' 件</span>' + (gapInfo ? ' · ' + esc(gapInfo.reason || '') : '');
+      else note = '<span class="good">已满足</span>';
+      if (r.special && r.special.length) note += ' <span class="tag tag-yellow">指定仓：' + esc(r.special.join('、')) + '</span>';
+      html += '<tr data-brow="' + esc(r.sku) + '">' +
+        '<td class="bc-sku" title="' + esc(r.sku) + '">' + esc(r.sku) + '</td>' +
+        '<td class="bc-num">' + r2(n(r.unit_volume_m3)) + '</td>' +
+        '<td class="bc-num" data-bsum="demand">' + s.demand + '</td>' +
+        '<td class="bc-num" data-bsum="alloc">' + s.alloc + '</td>' +
+        '<td class="bc-num" data-bsum="gap">' + s.gap + '</td>' +
+        '<td class="bc-num" data-bsum="excess">' + (s.excess > 0 ? '<span class="bad">' + s.excess + '</span>' : '0') + '</td>' +
+        '<td class="bc-note" data-bnote="' + esc(r.sku) + '">' + note + '</td>';
+      whs.forEach(function (wh) {
+        var c = s.cells[wh] || { qty: 0, orig: 0, locked: true, overStock: false, hard: 0 };
+        var stt = (s.cell_status && s.cell_status[wh]) || 'ok';
+        if (!(c.orig > 0)) { html += '<td class="bc-cell na">—</td>'; return; }
+        if (c.locked) {
+          var lockTip = (r.special && r.special.length)
+            ? ('特殊需求指定仓：只能从 ' + r.special.join('、') + ' 调拨，本仓不可编辑')
+            : '不可调拨';
+          html += '<td class="bc-cell locked" title="' + esc(lockTip) + '">🔒</td>';
+          return;
+        }
+        var tip = '原始库存 ' + c.orig + ' 件；最多可调拨 ' + c.hard + ' 件（保留硬底 5 件）';
+        if (stt === 'overStock') tip = '超过可调拨上限 ' + c.hard + ' 件（原始库存 ' + c.orig + ' − 硬底 5），需修正后才能重算';
+        html += '<td class="bc-cell"><input type="number" min="0" max="' + c.hard + '" step="1" value="' + c.qty + '" ' +
+          'class="' + (stt === 'overStock' ? 'bad' : (stt === 'overDemand' ? 'over' : '')) + '" ' +
+          'data-sku="' + esc(r.sku) + '" data-wh="' + esc(wh) + '" title="' + esc(tip) + '">' +
+          '<div class="rest" data-rest-sku="' + esc(r.sku) + '" data-rest-wh="' + esc(wh) + '">剩 ' + Math.max(0, c.orig - c.qty) + '</div></td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+    host.innerHTML = html;
+    bindBoardEvents(res);
+    updateBoardStat(res);
+  }
+
+  function updateBoardStat(res) {
+    var b = runtime.board; if (!b) return;
+    var sum = A.boardSummary(b.model, b.draft);
+    var t = sum.totals;
+    var html = '需求 SKU <b>' + b.model.rows.length + '</b> 个 · 需求 <b>' + t.demand + '</b> 件 · 已分配 <b>' + t.alloc +
+      '</b> 件 · 未满足 <b class="' + (t.gap > 0 ? 'bad' : 'good') + '">' + t.gap + '</b> 件';
+    if (t.excess > 0) html += ' · 合计超出需求 <b class="bad">' + t.excess + '</b> 件（标红，可继续但请核对）';
+    if (t.overStockCells > 0) html += ' · <b class="bad">' + t.overStockCells + ' 格超过可调拨库存（需先修正）</b>';
+    if (t.lockedCells > 0) html += ' · <b class="bad">' + t.lockedCells + ' 格填了不可调拨仓（需改回 0）</b>';
+    var el = $('#boardStat'); if (el) el.innerHTML = html;
+    var dh = $('#boardDirtyHint');
+    if (dh) dh.innerHTML = b.dirty
+      ? '<span class="warn-t">看板已修改，车次/导出仍是修改前结果 → 请点「按看板重算凑车」</span>'
+      : '<span class="good">看板与当前车次结果一致</span>';
+    var be = $('#btnExport'); if (be) be.disabled = !res || b.dirty;
+    var br = $('#btnBoardRecompute'); if (br) br.disabled = !!runtime.computing;
+  }
+
+  function bindBoardEvents(res) {
+    var tbl = $('#boardTable'); if (!tbl) return;
+    tbl.addEventListener('input', function (ev) {
+      var t = ev.target;
+      if (!t || t.tagName !== 'INPUT') return;
+      onBoardInput(t, false);
+    });
+    tbl.addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (!t || t.tagName !== 'INPUT') return;
+      var v = Math.max(0, Math.floor(n(t.value)));
+      t.value = v;
+      onBoardInput(t, true);
+    });
+    var br = $('#btnBoardRecompute'); if (br) br.addEventListener('click', recomputeFromBoard);
+    var ba = $('#btnBoardAuto'); if (ba) ba.addEventListener('click', function () {
+      if (runtime.computing) return;
+      if (runtime.board && runtime.board.dirty && !window.confirm('看板有未重算的手工修改，确定丢弃并按参数重新自动选仓？')) return;
+      compute();
+    });
+  }
+
+  function onBoardInput(t, fromChange) {
+    var b = runtime.board; if (!b) return;
+    var sku = t.getAttribute('data-sku'), wh = t.getAttribute('data-wh');
+    if (!sku || !wh) return;
+    var v = Math.floor(n(t.value));
+    if (!(v > 0)) v = 0;
+    if (!b.draft[sku]) b.draft[sku] = {};
+    b.draft[sku][wh] = v;
+    b.dirty = true;
+    refreshBoardRow(sku);
+    updateBoardStat(runtime.result);
+    if (fromChange) {
+      var row = null;
+      b.model.rows.forEach(function (r) { if (r.sku === sku) row = r; });
+      var hard = row ? n(row.hard[wh]) : 0;
+      if (v > hard) toast('该格超过可调拨上限 ' + hard + ' 件（原始库存−硬底5），请修正后才能重算', 'warn');
+    }
+  }
+
+  function refreshBoardRow(sku) {
+    var b = runtime.board; if (!b) return;
+    var sum = A.boardSummary(b.model, b.draft);
+    var s = sum.rows[sku]; if (!s) return;
+    var r = null; b.model.rows.forEach(function (x) { if (x.sku === sku) r = x; });
+    var tr = null;
+    $$('#boardTable tr[data-brow]').forEach(function (x) { if (x.getAttribute('data-brow') === sku) tr = x; });
+    if (!tr || !r) return;
+    var setSum = function (k, v) { var el = $('[data-bsum="' + k + '"]', tr); if (el) el.innerHTML = v; };
+    setSum('demand', s.demand);
+    setSum('alloc', s.alloc);
+    setSum('gap', s.gap);
+    setSum('excess', s.excess > 0 ? '<span class="bad">' + s.excess + '</span>' : '0');
+    var note = $('[data-bnote]', tr);
+    if (note) {
+      var gapInfo = gapLabelOf(runtime.result, sku);
+      var txt = s.excess > 0 ? '<span class="bad">超出需求 ' + s.excess + ' 件</span>'
+        : (s.gap > 0 ? '<span class="warn-t">缺 ' + s.gap + ' 件</span>' + (gapInfo ? ' · ' + esc(gapInfo.reason || '') : '') : '<span class="good">已满足</span>');
+      if (r.special && r.special.length) txt += ' <span class="tag tag-yellow">指定仓：' + esc(r.special.join('、')) + '</span>';
+      note.innerHTML = txt;
+    }
+    $$('input', tr).forEach(function (inp) {
+      var wh = inp.getAttribute('data-wh');
+      var c = s.cells[wh]; if (!c) return;
+      var stt = (s.cell_status && s.cell_status[wh]) || 'ok';
+      inp.className = stt === 'overStock' ? 'bad' : (stt === 'overDemand' ? 'over' : '');
+      inp.title = stt === 'overStock'
+        ? ('超过可调拨上限 ' + c.hard + ' 件（原始库存 ' + c.orig + ' − 硬底 5），需修正后才能重算')
+        : ('原始库存 ' + c.orig + ' 件；最多可调拨 ' + c.hard + ' 件（保留硬底 5 件）');
+      var rest = null;
+      $$('[data-rest-wh]', tr).forEach(function (el) {
+        if (el.getAttribute('data-rest-wh') === wh && el.getAttribute('data-rest-sku') === sku) rest = el;
+      });
+      if (rest) rest.textContent = '剩 ' + Math.max(0, c.orig - c.qty);
+    });
+  }
+
+  // ---------- 缺口与异常（重写：按 SKU 汇总 + 大白话原因）----------
   function renderGaps(res) {
-    var g = res.gaps;
-    var sg = g.stockGap, up = g.unplaced;
-    var html = '<h3>块1 · 库存缺口（需求 − 硬可分配，扣 5 件底库存）</h3>';
-    html += sg.length ? gapTable([
-      ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口', '原因'],
-    ], sg.map(function (x) { return [x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty, x.reason || '']; })) : '<p class="good">暂无库存缺口</p>';
-    html += '<h3>块2 · 装箱未装下 / 安全库存不可用</h3>';
-    html += up.length ? gapTable([['出货仓', 'SKU', '数量', '原因']],
-      up.map(function (x) { return [x.warehouse_code || '—', x.sku, x.qty, x.reason]; })) : '<p class="good">暂无未装车项</p>';
+    var g = res.gaps || { stockGap: [], unplaced: [] };
+    var sg = g.stockGap || [], up = g.unplaced || [];
+    var html = '';
+    if (!sg.length && !up.length) {
+      html = '<p class="good" style="padding:12px">全部需求均已满足并装车，无缺口/异常。</p>';
+    } else {
+      var totalGapQty = sg.reduce(function (s, x) { return s + n(x.gap_qty); }, 0);
+      html += '<h3>未满足的需求（按 SKU 汇总：' + sg.length + ' 个 SKU，共缺 ' + totalGapQty + ' 件）</h3>';
+      html += '<p class="hint">口径说明：每仓每 SKU 需保留 5 件安全库存（硬底），库存 ≤5 件不可动用；特殊需求只从指定仓调拨、不自动换仓。' +
+        '「原因」一栏会写明指定了哪个仓、以及该 SKU 实际有库存的仓，方便核对是不是仓库写错或货在别的仓。</p>';
+      if (sg.length) {
+        html += '<table class="mini-table gap-table"><thead><tr>' +
+          '<th style="width:180px">SKU</th><th style="width:56px">需求</th><th style="width:64px">已调拨</th><th style="width:64px">未满足</th><th>原因（大白话）</th>' +
+          '</tr></thead><tbody>' + sg.map(function (x) {
+            var badge = x.special_restricted ? ' <span class="tag tag-yellow">特殊需求</span>' : '';
+            return '<tr><td><b>' + esc(x.sku) + '</b>' + badge + '</td>' +
+              '<td>' + n(x.demand_qty) + '</td><td>' + n(x.allocated_qty) + '</td>' +
+              '<td class="bad"><b>' + n(x.gap_qty) + '</b></td>' +
+              '<td class="reason-cell">' + esc(x.reason_text || x.reason || '') + '</td></tr>';
+          }).join('') + '</tbody></table>';
+      } else {
+        html += '<p class="good">无未满足需求</p>';
+      }
+      if (up.length) {
+        html += '<h3>装车异常（几何/载重装不下：' + up.length + ' 项）</h3>' +
+          '<table class="mini-table"><thead><tr><th style="width:140px">出货仓</th><th style="width:200px">SKU</th><th style="width:70px">数量</th><th>原因</th></tr></thead><tbody>' +
+          up.map(function (x) {
+            return '<tr><td>' + esc(x.warehouse_code || '—') + '</td><td>' + esc(x.sku) + '</td><td>' + n(x.qty) + '</td><td>' + esc(x.reason) + '</td></tr>';
+          }).join('') + '</tbody></table>';
+      } else {
+        html += '<h3>装车异常</h3><p class="good">无（已调拨的件数全部装下）</p>';
+      }
+    }
     $('#gapHost').innerHTML = html;
     $('#gapCount').textContent = (sg.length + up.length);
   }
@@ -644,6 +961,7 @@
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
       ['特殊需求指定仓', ((res.special && res.special.count) || 0) + ' SKU',
         '需求表更新后自动清空；指定仓不足只记缺口不换仓'],
+      ['当前方案来源', res.plan_mode === 'manual' ? '看板人工调整后重算' : '自动选仓', '看板改动需点「按看板重算凑车」才生效'],
       ['计算时间', esc(res.calc_at), '批次 ' + esc(res.batch_id)]
     ]);
   }
@@ -680,12 +998,7 @@
   function bindActions() {
     $$('.tab-btn').forEach(function (b) {
       b.addEventListener('click', function () {
-        $$('.tab-btn').forEach(function (x) { x.classList.remove('on'); });
-        b.classList.add('on');
-        var t = b.getAttribute('data-tab');
-        $('#pane-cars').hidden = t !== 'cars';
-        $('#pane-gaps').hidden = t !== 'gaps';
-        $('#pane-params').hidden = t !== 'params';
+        switchTab(b.getAttribute('data-tab'));
       });
     });
     $('#btnCalc').addEventListener('click', compute);
@@ -718,23 +1031,26 @@
     var sel = $('#preset'); if (sel) sel.value = '53尺干柜';
   }
 
-  // ---------- 导出 5 sheet ----------
+  // ---------- 导出 4 sheet（2026-12-17 用户要求精简）----------
+  // ①调拨看板：SKU×仓库（调拨数量/调拨后剩余） ②调拨明细：每SKU每仓调拨/剩余/未满足/原因
+  // ③凑车明细：车号/仓库/SKU/件数/体积 ④参数快照
   function doExport() {
     var res = runtime.result;
     if (!res || !window.XLSX) { toast('导出组件未就绪，请刷新后重试', 'err'); return; }
+    if (runtime.board && runtime.board.dirty) {
+      toast('看板已修改但未重算：请先点「按看板重算凑车」再导出', 'warn'); return;
+    }
     try {
       var wb = XLSX.utils.book_new();
-      buildMainSheet(wb, res);
+      buildBoardSheet(wb, res);
       buildDetailSheet(wb, res);
-      buildRemainingSheet(wb, res);
-      buildGapSheet(wb, res);
-      buildUnplacedSheet(wb, res);
+      buildCarsSheet(wb, res);
       buildParamSheet(wb, res);
-      var fn = '最终调拨需求_' + res.batch_id + '.xlsx';
+      var fn = '调拨凑车方案_' + res.batch_id + '.xlsx';
       XLSX.writeFile(wb, fn, { cellStyles: true });
       emit('transfer_export_click', {
-        batch_id: res.batch_id, rows: mainRows(res).length, cars: res.summary.carCount,
-        gaps: res.summary.gapItems, safety_used: res.summary.safetyUsedRows
+        batch_id: res.batch_id, rows: (res.board && res.board.model ? res.board.model.rows.length : 0),
+        cars: res.summary.carCount, gaps: res.summary.gapItems, safety_used: res.summary.safetyUsedRows
       });
       toast('已导出：' + fn, 'ok');
     } catch (e) {
@@ -744,114 +1060,124 @@
 
   function redFill() { return { fill: { fgColor: { rgb: 'FFFF0000' } } }; }
   function styleRed(ws, addr) { if (ws[addr]) ws[addr].s = redFill(); }
-
-  function mainRows(res) {
-    var rows = [];
-    var rem = res.remaining;
-    res.cars.forEach(function (c) {
-      c.lines.forEach(function (l) {
-        var d = state.decisions[c.truck_no] || {};
-        var note = [];
-        if (d.anomalyNote) note.push('异常确认：' + d.anomalyNote);
-        if (d.exitNote) note.push('发车决策：' + d.exitNote);
-        var optimize = A.utils.qtyOf(l) < n(l.demand_qty) && l.status !== '未装车' ? (n(l.demand_qty) - A.utils.qtyOf(l)) : 0;
-        var volSrc = l.stock_sku || l.sku;
-        var whRem = A.lookupWhRemaining(rem, volSrc, l.warehouse_code);
-        var skuRem = A.lookupSkuRemaining(rem, volSrc);
-        rows.push({
-          '批次号': res.batch_id, '出货仓代码': c.warehouse_code, '出货仓名称': l.warehouse_name || '',
-          '车号': c.truck_no, 'SKU': l.sku, '转单组ID(transfer_group_id)': l.transfer_group_id || '',
-          '主SKU(master_sku)': l.master_sku || l.sku,
-          '体积取数SKU(stock_sku)': l.stock_sku || l.sku,
-          '特殊需求指定仓(special_warehouses)': (l.special_warehouses || []).join('，'),
-          '原数量': n(l.demand_qty), '可用量': n(l.available_qty),
-          '硬可分配量': n(l.allocatable_qty), '最终数量': A.utils.qtyOf(l),
-          '库存缺口数量(gap_qty)': Math.max(0, n(l.gapQty)), '装箱未装下缺口(pack_short_qty)': 0, '人工优化削减数量(optimize_reduce_qty)': optimize,
-          '单件体积m³': r2(n(l.unit_volume_m3)), '账面总体积m³': r2(A.utils.qtyOf(l) * n(l.unit_volume_m3)),
-          '3D实装体积m³': r2(c.placedVol), '单件毛重lb': r2(n(l.unit_gross_weight_lb)),
-          '总毛重lb': r2(A.utils.qtyOf(l) * n(l.unit_gross_weight_lb)), '箱型': l.pack_type || '标准箱',
-          '摆放朝向': orientText(l), '装载率%': r2(c.loadRatePct), '是否达标75方': c.truck_meets_min_cbm || '',
-          '是否动用安全库存(safety_stock_used)': l.safetyStockUsed || '否', '账面/实装异常标记(volume_anomaly_flag)': c.volume_anomaly_flag || '正常',
-          '调拨后本仓剩余(warehouse_remaining_qty)': whRem === null ? '无该仓记录' : whRem,
-          '调拨后海外仓总剩余(overseas_remaining_qty)': skuRem === null ? 0 : skuRem,
-          'status': l.status || '足量满足', 'note': note.join(' | ')
-        });
-      });
-    });
-    return rows;
-  }
   function orientText(l) {
     if (l.pack_type === '异形箱') return n(l.irregular_short_in) < n(l.irregular_long_in) ? '矮边朝上择优' : '长边朝上择优';
     return '高朝上';
   }
-  function buildMainSheet(wb, res) {
-    var rows = mainRows(res);
-    var ws = XLSX.utils.json_to_sheet(rows);
-    // 异常/削减单元格红色填充（表头行后数据从第2行起）
-    var cols = Object.keys(rows[0] || {});
-    var idxAnom = cols.indexOf('账面/实装异常标记(volume_anomaly_flag)') + 1, idxRed = cols.indexOf('人工优化削减数量(optimize_reduce_qty)') + 1;
-    rows.forEach(function (row, i) {
-      var rn = i + 2;
-      if (row['账面/实装异常标记(volume_anomaly_flag)'] && row['账面/实装异常标记(volume_anomaly_flag)'] !== '正常') styleRed(ws, XLSX.utils.encode_cell({ r: rn - 1, c: idxAnom - 1 }));
-      if (n(row['人工优化削减数量(optimize_reduce_qty)']) > 0) styleRed(ws, XLSX.utils.encode_cell({ r: rn - 1, c: idxRed - 1 }));
+
+  // ① 调拨看板：SKU 行 × 仓库列（每仓两列：调拨数量 / 调拨后剩余）
+  function buildBoardSheet(wb, res) {
+    var bd = res.board || {};
+    var model = bd.model || { warehouses: [], rows: [] };
+    var draft = bd.draft || (runtime.board && runtime.board.draft) || {};
+    var sum = A.boardSummary(model, draft);
+    var whs = model.warehouses || [];
+    var head = ['SKU', '单件体积m³', '需求数量', '调拨合计', '未满足数量', '超出数量'];
+    whs.forEach(function (wh) { head.push(wh + '·调拨数量'); head.push(wh + '·调拨后剩余'); });
+    var aoa = [head];
+    model.rows.forEach(function (r) {
+      var s = sum.rows[r.sku] || { cells: {}, alloc: 0, gap: r.demand_qty, excess: 0 };
+      var line = [r.sku, r2(n(r.unit_volume_m3)), s.demand, s.alloc, s.gap, s.excess];
+      whs.forEach(function (wh) {
+        var c = s.cells[wh];
+        var has = c && c.orig > 0;
+        line.push(has ? (c ? c.qty : 0) : '');
+        line.push(has ? Math.max(0, c.orig - (c ? c.qty : 0)) : '');
+      });
+      aoa.push(line);
     });
-    XLSX.utils.book_append_sheet(wb, ws, '最终调拨需求');
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    // 合计超需求：超出列 + 该行有数量的格子标红
+    for (var i = 1; i < aoa.length; i++) {
+      if (n(aoa[i][5]) > 0) {
+        styleRed(ws, XLSX.utils.encode_cell({ r: i, c: 5 }));
+        for (var c2 = 6; c2 < head.length; c2 += 2) {
+          if (n(aoa[i][c2]) > 0) styleRed(ws, XLSX.utils.encode_cell({ r: i, c: c2 }));
+        }
+      }
+    }
+    XLSX.utils.book_append_sheet(wb, ws, '调拨看板');
   }
+
+  // ② 调拨明细：一行 = 一个 SKU 在一个仓的调拨结果；未满足/装不下 各单独一行带原因
   function buildDetailSheet(wb, res) {
+    var bd = res.board || {};
+    var model = bd.model || { warehouses: [], rows: [] };
+    var draft = bd.draft || {};
+    var sum = A.boardSummary(model, draft);
+    var gapMap = {};
+    (res.gaps.stockGap || []).forEach(function (g) { gapMap[g.sku] = g; });
+    var rem = res.remaining || { bySkuWh: {}, bySku: {} };
     var rows = [];
-    res.cars.forEach(function (c) {
-      (c.lines || []).forEach(function (l, i) {
+    model.rows.forEach(function (r) {
+      var s = sum.rows[r.sku] || { cells: {}, alloc: 0, gap: r.demand_qty, excess: 0 };
+      var gapInfo = gapMap[r.sku];
+      var skuRem = A.lookupSkuRemaining(rem, r.sku);
+      Object.keys(s.cells).forEach(function (wh) {
+        var c = s.cells[wh];
+        if (!(c.qty > 0)) return;
         rows.push({
-          '车号': c.truck_no, '出货仓代码': c.warehouse_code, 'SKU': l.sku,
-          '转单组ID(transfer_group_id)': l.transfer_group_id || '', '主SKU(master_sku)': l.master_sku || l.sku,
-          '件数': A.utils.qtyOf(l), '摆放朝向': orientText(l), '在车序': i + 1,
-          '账面体积m³': r2(A.utils.qtyOf(l) * n(l.unit_volume_m3)), '3D实装体积m³': r2(c.placedVol)
+          'SKU': r.sku, '出货仓': wh, '本仓调拨数量': c.qty,
+          '本仓原始库存': c.orig, '调拨后本仓剩余': Math.max(0, c.orig - c.qty),
+          '该SKU需求数量': s.demand, '该SKU合计调拨': s.alloc,
+          '该SKU未满足数量': s.gap, '调拨后海外仓总剩余': skuRem === null ? 0 : skuRem,
+          '说明': (gapInfo && s.gap > 0 ? gapInfo.reason_text : '')
+        });
+      });
+      if (s.gap > 0) {
+        rows.push({
+          'SKU': r.sku, '出货仓': '（未满足）', '本仓调拨数量': 0,
+          '本仓原始库存': '', '调拨后本仓剩余': '',
+          '该SKU需求数量': s.demand, '该SKU合计调拨': s.alloc,
+          '该SKU未满足数量': s.gap, '调拨后海外仓总剩余': skuRem === null ? 0 : skuRem,
+          '说明': gapInfo ? gapInfo.reason_text : '未满足'
+        });
+      }
+      if (s.excess > 0) {
+        rows.push({
+          'SKU': r.sku, '出货仓': '（超出需求）', '本仓调拨数量': 0,
+          '本仓原始库存': '', '调拨后本仓剩余': '',
+          '该SKU需求数量': s.demand, '该SKU合计调拨': s.alloc,
+          '该SKU未满足数量': 0, '调拨后海外仓总剩余': skuRem === null ? 0 : skuRem,
+          '说明': '看板合计超需求 ' + s.excess + ' 件（已标红）'
+        });
+      }
+    });
+    (res.gaps.unplaced || []).forEach(function (u) {
+      rows.push({
+        'SKU': u.sku, '出货仓': u.warehouse_code || '—', '本仓调拨数量': 0,
+        '本仓原始库存': '', '调拨后本仓剩余': '', '该SKU需求数量': '', '该SKU合计调拨': '',
+        '该SKU未满足数量': '', '调拨后海外仓总剩余': '',
+        '说明': '装车异常：' + (u.reason || '') + ' ×' + n(u.qty)
+      });
+    });
+    var header = ['SKU', '出货仓', '本仓调拨数量', '本仓原始库存', '调拨后本仓剩余',
+                  '该SKU需求数量', '该SKU合计调拨', '该SKU未满足数量', '调拨后海外仓总剩余', '说明'];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows, { header: header }), '调拨明细');
+  }
+
+  // ③ 凑车明细：车号/出货仓/SKU/件数/体积/装载率
+  function buildCarsSheet(wb, res) {
+    var rows = [];
+    (res.cars || []).forEach(function (c) {
+      (c.lines || []).forEach(function (l) {
+        rows.push({
+          '车号': c.truck_no, '出货仓': c.warehouse_code || '', 'SKU': l.sku,
+          '件数': A.utils.qtyOf(l), '单件体积m³': r2(n(l.unit_volume_m3)),
+          '账面总体积m³': r2(A.utils.qtyOf(l) * n(l.unit_volume_m3)),
+          '车辆账面体积m³': r2(c.bookVol), '装载率%': r2(c.loadRatePct),
+          '是否达标75方': c.truck_meets_min_cbm || '', '标签/异常': c.volume_anomaly_flag || '正常'
         });
       });
     });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), '凑车明细');
   }
-  // 调拨后剩余库存 sheet：按 SKU 列各仓原始/调拨/剩余 + 海外仓总剩余；含未装车SKU(剩余=原始库存)
-  function buildRemainingSheet(wb, res) {
-    var rem = res.remaining || { bySkuWh: {}, bySku: {} };
-    var rows = [];
-    Object.keys(rem.bySku || {}).sort().forEach(function (sku) {
-      var tot = rem.bySku[sku];
-      var whs = rem.bySkuWh[sku] || {};
-      Object.keys(whs).sort().forEach(function (wh) {
-        var w = whs[wh];
-        rows.push({
-          'SKU': sku, '仓库': wh || '（无仓）',
-          '原始库存': w.orig, '本次调拨量': w.used, '调拨后本仓剩余': w.remain,
-          '海外仓原始总库存': tot.orig, '海外仓本次调拨总量': tot.used, '调拨后海外仓总剩余': tot.remain
-        });
-      });
-      if (!Object.keys(whs).length) {
-        rows.push({
-          'SKU': sku, '仓库': '（无库存记录）', '原始库存': 0, '本次调拨量': 0, '调拨后本仓剩余': 0,
-          '海外仓原始总库存': tot.orig, '海外仓本次调拨总量': tot.used, '调拨后海外仓总剩余': tot.remain
-        });
-      }
-    });
-    var ws = XLSX.utils.json_to_sheet(rows, { header: ['SKU', '仓库', '原始库存', '本次调拨量', '调拨后本仓剩余', '海外仓原始总库存', '海外仓本次调拨总量', '调拨后海外仓总剩余'] });
-    XLSX.utils.book_append_sheet(wb, ws, '调拨后剩余库存');
-  }
-  function buildGapSheet(wb, res) {
-    var g = res.gaps, aoa = [['块1 · 库存缺口'], ['出货仓', 'SKU', '需求', '硬可分配', '库存缺口(gap_qty)', '原因']];
-    g.stockGap.forEach(function (x) { aoa.push([x.warehouse_code || '—', x.sku, x.demand_qty, x.hardAvail, x.gap_qty, x.reason || '']); });
-    aoa.push([]); aoa.push(['块2 · 装箱未装下 / 安全库存不可用'], ['出货仓', 'SKU', '数量(pack_short_qty)', '原因']);
-    g.unplaced.forEach(function (x) { aoa.push([x.warehouse_code || '—', x.sku, x.qty, x.reason]); });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '缺口清单');
-  }
-  function buildUnplacedSheet(wb, res) {
-    var aoa = [['SKU', '出货仓', '数量', '原因']];
-    res.gaps.unplaced.forEach(function (x) { aoa.push([x.sku, x.warehouse_code || '—', x.qty, x.reason]); });
-    if (res.gaps.unplaced.length === 1) aoa.push(['', '', '', '']);
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '未装车清单');
-  }
+
+  // ④ 参数快照
   function buildParamSheet(wb, res) {
     var p = res.params, c = A.ALLOC_CONST;
     var aoa = [['参数', '值', '说明'],
+      ['方案来源', res.plan_mode === 'manual' ? '看板人工调整后重算' : '自动选仓', '看板改动需点「按看板重算凑车」才生效'],
       ['车型', p.truck_preset, '内尺寸仅用于 3D 越界校验'],
       ['内长(in)', p.inner_length_in, ''], ['内宽(in)', p.inner_width_in, ''], ['内高(in)', p.inner_height_in, ''],
       ['标称容积', c.NOMINAL_M3 + ' m³', '装载率分母'],
@@ -863,7 +1189,6 @@
       ['转单表版本', (runtime.bootstrap && runtime.bootstrap.transfer_version) || '—', ''],
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
       ['特殊需求指定仓 SKU 数', (res.special && res.special.count) || 0, '需求表更新后自动清空；不足只记缺口不换仓'],
-      ['第7点口径', '团队默认·待确认', '异形择优 / 跨仓拆单但每车单仓'],
       ['批次号', res.batch_id, ''], ['计算时间', res.calc_at, '']
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '参数快照');

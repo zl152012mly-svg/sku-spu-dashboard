@@ -59,6 +59,28 @@
 .special-table input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px}
 .special-table .col-sku{width:32%}.special-table .col-wh{width:52%}.special-table .col-act{width:16%}
 .special-empty{padding:18px;text-align:center;color:#64748b;border:1px dashed #cbd5e1;border-radius:8px;margin-top:8px}
+.sp-diag{margin-top:8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.7;background:#fffbeb;border:1px solid #fde68a;color:#92400e}
+.sp-diag.ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
+/* 调拨看板：SKU×仓库矩阵（可编辑） */
+.board-bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.board-stat{font-size:13px;color:#334155}
+.board-wrap{overflow:auto;max-height:70vh;border:1px solid #e2e8f0;border-radius:8px;background:#fff;margin:8px 0}
+.board-table{border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%}
+.board-table th,.board-table td{border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:5px 6px;white-space:nowrap;background:#fff}
+.board-table thead th{position:sticky;top:0;background:#f1f5f9;color:#475569;z-index:2;vertical-align:bottom;font-weight:600}
+.board-table thead th .sub{font-weight:400;font-size:10px;color:#94a3b8}
+.board-table .bc-sku{position:sticky;left:0;z-index:3;font-weight:600;min-width:170px;max-width:220px;overflow:hidden;text-overflow:ellipsis;background:#fff}
+.board-table thead .bc-sku{background:#f1f5f9;z-index:4}
+.board-table .bc-num{text-align:right;min-width:58px}
+.board-table td.bc-note{min-width:190px;white-space:normal;font-size:12px}
+.board-table td.bc-cell{min-width:92px;vertical-align:top;text-align:center}
+.board-table td.bc-cell input{width:72px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;text-align:right;box-sizing:border-box}
+.board-table td.bc-cell input.over{border:2px solid #dc2626;background:#fef2f2;color:#b91c1c;font-weight:700}
+.board-table td.bc-cell input.bad{border:2px solid #dc2626;background:#fee2e2;color:#b91c1c;font-weight:700}
+.board-table td.bc-cell .rest{font-size:10px;color:#94a3b8;margin-top:1px}
+.board-table td.bc-cell.na{color:#cbd5e1;text-align:center;background:#f8fafc}
+.board-table td.bc-cell.locked{color:#94a3b8;text-align:center;background:#f8fafc}
+.gap-table td.reason-cell{white-space:normal;line-height:1.55;max-width:560px;color:#334155}
 @media(max-width:720px){.canon{margin-left:0}.car-meta,.verify{margin-left:0}.special-table .col-sku,.special-table .col-wh,.special-table .col-act{width:auto}}
 </style>
 </head>
@@ -125,8 +147,9 @@
           <button class="btn sm" id="btnSpecialSave" type="button">保存清单</button>
         </div>
         <div id="specialCleared" class="ready-hint warn" hidden></div>
-        <p class="hint">一个 SKU 可填多个仓（逗号 / 顿号 / 空格分隔）；这些 SKU 只从指定仓调拨，指定仓库存不足只记缺口、不自动换仓。每次重新上传「需调拨需求表」后本清单自动清空，需重新维护。</p>
+        <p class="hint">一个 SKU 可填多个仓（逗号 / 顿号 / 空格 / 斜杠分隔，可从下拉选当前库存表里的仓库编码）；这些 SKU 只从指定仓调拨，指定仓库存不足只记缺口、不自动换仓。每次重新上传「需调拨需求表」后本清单自动清空，需重新维护。</p>
         <div id="specialHost"></div>
+        <div id="specialDiag" class="sp-diag" hidden></div>
       </div>
     </details>
 
@@ -135,12 +158,16 @@
     </div>
 
     <div class="tabs" id="resultTabs" hidden>
-      <button class="tab-btn on" data-tab="cars">凑车结果</button>
+      <button class="tab-btn on" data-tab="board">调拨看板</button>
+      <button class="tab-btn" data-tab="cars">凑车结果</button>
       <button class="tab-btn" data-tab="gaps">缺口与异常 <span id="gapCount">0</span></button>
       <button class="tab-btn" data-tab="params">参数快照</button>
     </div>
 
-    <div id="pane-cars">
+    <div id="pane-board">
+      <div id="boardHost"></div>
+    </div>
+    <div id="pane-cars" hidden>
       <div id="carHost"></div>
     </div>
     <div id="pane-gaps" hidden>

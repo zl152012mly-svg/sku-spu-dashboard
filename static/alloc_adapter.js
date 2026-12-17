@@ -136,7 +136,10 @@
   }
 
   // ---------- 特殊需求指定仓：SKU → 允许仓列表 ----------
-  function whKey(w) { return String(w == null ? '' : w).trim().toLowerCase(); }
+  // 2026-12-17: 仓库/SKU 比较统一去空白（含全角空格/不换行空格）+小写/大写，
+  // 避免人工在特殊清单里填 "kh-la-dcself " 之类大小写/空格差异导致"指定仓无库存"误报。
+  function whKey(w) { return String(w == null ? '' : w).replace(/[\s\u3000\u00a0]+/g, '').toLowerCase(); }
+  function skuKey(s) { return String(s == null ? '' : s).replace(/[\s\u3000\u00a0]+/g, '').toUpperCase(); }
   function buildSpecialMap(items) {
     var m = {};
     (items || []).forEach(function (it) {
@@ -152,13 +155,32 @@
         if (s && clean.indexOf(s) < 0) clean.push(s);
       });
       if (!clean.length) return;
-      if (!m[sku]) m[sku] = clean;
-      else clean.forEach(function (s) { if (m[sku].indexOf(s) < 0) m[sku].push(s); });
+      // 同 SKU 大小写/空格不同（如手输两次）合并为一条，避免后写覆盖先写
+      var existKey = null;
+      Object.keys(m).forEach(function (k) { if (existKey === null && skuKey(k) === skuKey(sku)) existKey = k; });
+      var target = existKey !== null ? existKey : sku;
+      if (!m[target]) m[target] = clean.slice();
+      else clean.forEach(function (s) { if (m[target].indexOf(s) < 0) m[target].push(s); });
     });
     return m;
   }
+  // 先精确命中；未命中再按 SKU 去空白/大小写容错匹配（特殊清单人工录入场景）
+  function specialFor(specialMap, sku) {
+    if (!specialMap) return [];
+    var exact = specialMap[String(sku == null ? '' : sku)];
+    if (exact && exact.length) return exact;
+    var k = skuKey(sku), keys = Object.keys(specialMap);
+    for (var i = 0; i < keys.length; i++) {
+      if (skuKey(keys[i]) === k) {
+        var v = specialMap[keys[i]];
+        if (v && v.length) return v;
+      }
+    }
+    return [];
+  }
   function allowedWarehouses(d, specialMap) {
-    var raw = (specialMap && specialMap[d.sku]) || d.special_warehouses || [];
+    var raw = specialFor(specialMap, d && d.sku);
+    if (!raw || !raw.length) raw = (d && d.special_warehouses) || [];
     if (typeof raw === 'string') raw = [raw];
     if (!Array.isArray(raw) || !raw.length) return null;   // null = 不限制
     var keys = {};
@@ -237,13 +259,23 @@
         special_warehouses: allow ? allow.raw : []
       });
     }
-    function makeGap(d, sku, dq, allow, reason, gapQty) {
+    function makeGap(d, sku, dq, allow, reason, gapQty, code) {
       return Object.assign({}, d, {
         sku: sku, warehouse_code: '', warehouse_name: '', available_qty: 0,
         demand_qty: dq, final_qty: 0, gapQty: (gapQty === undefined ? dq : gapQty),
         usedSafetyBuffer: false, safetyStockUsed: '否', status: '未装车', reason: reason,
+        reason_code: code || '',
+        // 2026-12-17: 缺口行带上该 SKU 实际有库存的仓分布，供异常页说明「为什么没货/该去哪找货」
+        stock_dist: stockDist(sku),
         special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
       });
+    }
+    function stockDist(sku) {
+      var arr = (stockBySku[sku] || []).map(function (o) {
+        return { warehouse_code: String(o.warehouse_code || ''), qty: num(o.available_qty) };
+      }).filter(function (x) { return x.qty > 0; });
+      arr.sort(function (a, b) { return (b.qty - a.qty) || String(a.warehouse_code).localeCompare(String(b.warehouse_code)); });
+      return arr;
     }
 
     rows.forEach(function (d) {
@@ -251,11 +283,14 @@
       var dq = Math.max(0, Math.floor(num(d.demand_qty)));
       var allow = allowedWarehouses(d, specialMap);
       // 指定仓过滤：只在允许仓内选；绝不回退到其它仓。
+      // 兼容：特殊清单里填仓库编码或仓库名称（warehouse_name）任一匹配即可。
       var offers = (stockBySku[sku] || []).slice().filter(function (o) {
-        return !allow || !!allow.keys[whKey(o.warehouse_code)];
+        return !allow || !!allow.keys[whKey(o.warehouse_code)] ||
+               (!!o.warehouse_name && !!allow.keys[whKey(o.warehouse_name)]);
       });
       if (!offers.length) { // 完全无货 / 指定仓无货
-        lines.push(makeGap(d, sku, dq, allow, allow ? '特殊需求指定仓无库存' : '无库存记录'));
+        lines.push(makeGap(d, sku, dq, allow, allow ? '特殊需求指定仓无库存' : '无库存记录',
+          undefined, allow ? 'special_no_stock' : 'no_stock'));
         return;
       }
       var remaining = dq;
@@ -303,7 +338,8 @@
       }
       if (remaining > 0) { // 仍未满足的缺口（允许仓都用尽后；特殊需求不换仓）
         lines.push(makeGap(d, sku, dq, allow,
-          allow ? '特殊需求指定仓可分配不足（不换仓）' : '全仓可分配不足', remaining));
+          allow ? '特殊需求指定仓可分配不足（不换仓）' : '全仓可分配不足', remaining,
+          allow ? 'special_short' : 'short'));
       }
     });
     return lines;
@@ -609,30 +645,112 @@
   }
 
   // ---------- F-13: 三类缺口（互不混算）----------
-  function collectGaps(lines, splitResults) {
-    var stockGap = [], unplaced = [];
-    (lines || []).forEach(function (l) {
-      if (qtyOf(l) > 0 && num(l.gapQty) > 0) {
-        stockGap.push({
-          warehouse_code: l.warehouse_code, sku: l.sku,
-          demand_qty: num(l.demand_qty), hardAvail: num(l.allocatable_qty),
-          gap_qty: num(l.gapQty),
-          reason: l.reason || '', special_restricted: !!l.special_restricted,
-          special_warehouses: l.special_warehouses || []
-        });
-      }
-      if (num(l.final_qty) === 0 && qtyOf(l) === 0) {
-        unplaced.push({ warehouse_code: l.warehouse_code, sku: l.sku, reason: l.reason || '安全库存不可用/无货',
-                        qty: num(l.demand_qty), special_restricted: !!l.special_restricted,
-                        special_warehouses: l.special_warehouses || [] });
+  // 2026-12-17 重写：按 SKU 汇总（一个 SKU 一行），不再按仓/按行重复；
+  // 原因写成大白话：写明「指定了哪个仓 / 该SKU实际有库存的仓 / 库存分布」，
+  // 让「特殊需求指定仓无库存」这种提示能一眼看出是仓库写错还是货在别的仓。
+  // 参数: demandRows 需求行(已带 special_warehouses)、lines 选仓/看板结果、splitResults 拆车结果、
+  //       stockBySku 库存索引、specialMap 特殊需求清单
+  function collectGaps(demandRows, lines, splitResults, stockBySku, specialMap) {
+    var dem = {}, order = [];
+    (demandRows || []).forEach(function (d) {
+      var sku = String(d.sku || ''); if (!sku) return;
+      if (!dem[sku]) { dem[sku] = { sku: sku, demand_qty: 0, special_warehouses: [] }; order.push(sku); }
+      dem[sku].demand_qty += Math.max(0, Math.floor(num(d.demand_qty)));
+      if (Array.isArray(d.special_warehouses) && d.special_warehouses.length && !dem[sku].special_warehouses.length) {
+        dem[sku].special_warehouses = d.special_warehouses.slice();
       }
     });
+    var allocBy = {}, allocWh = {}, manualFlag = {};
+    (lines || []).forEach(function (l) {
+      var sku = String(l.sku || ''); if (!sku) return;
+      var q = qtyOf(l);
+      if (!allocBy[sku]) { allocBy[sku] = 0; allocWh[sku] = {}; }
+      if (q > 0) {
+        allocBy[sku] += q;
+        var wh = String(l.warehouse_code || '');
+        if (wh) allocWh[sku][wh] = num(allocWh[sku][wh]) + q;
+      }
+      if (l.reason_code === 'manual_short') manualFlag[sku] = true;
+    });
+    var allWh = {};
+    Object.keys(stockBySku || {}).forEach(function (s) {
+      (stockBySku[s] || []).forEach(function (o) { var w = whKey(o.warehouse_code); if (w) allWh[w] = true; });
+    });
+    function fmtDist(dist) {
+      return (dist || []).map(function (x) { return x.warehouse_code + ' ' + x.qty + '件'; }).join('、');
+    }
+    var stockGap = [];
+    order.forEach(function (sku) {
+      var demand = dem[sku].demand_qty;
+      var allocated = allocBy[sku] || 0;
+      var gap = Math.max(0, demand - allocated);
+      if (gap <= 0) return;
+      var allow = allowedWarehouses({ sku: sku, special_warehouses: dem[sku].special_warehouses }, specialMap);
+      var offers = (stockBySku && stockBySku[sku]) || [];
+      var dist = offers.map(function (o) {
+        return { warehouse_code: String(o.warehouse_code || ''), qty: num(o.available_qty) };
+      }).filter(function (x) { return x.qty > 0; })
+        .sort(function (a, b) { return (b.qty - a.qty) || String(a.warehouse_code).localeCompare(String(b.warehouse_code)); });
+      var allowedOffers = allow ? offers.filter(function (o) {
+        return !!allow.keys[whKey(o.warehouse_code)] ||
+               (!!o.warehouse_name && !!allow.keys[whKey(o.warehouse_name)]);
+      }) : offers;
+      var allowRaw = allow ? allow.raw : [];
+      var allowStr = allowRaw.join('、');
+      var unknownAllow = allow ? allowRaw.filter(function (w) { return !allWh[whKey(w)]; }) : [];
+      var maxStock = 0;
+      offers.forEach(function (o) { maxStock = Math.max(maxStock, num(o.available_qty)); });
+      var reason_code, reason_text, reason;
+      if (manualFlag[sku]) {
+        reason_code = 'manual_short';
+        reason = '看板人工分配未满足';
+        reason_text = '看板人工分配后仍缺 ' + gap + ' 件（已分配 ' + allocated + ' / 需求 ' + demand +
+          '），可在「调拨看板」补足后点「按看板重算凑车」。' +
+          (dist.length ? ' 该SKU库存分布：' + fmtDist(dist) + '。' : ' 库存清单里该SKU没有可调拨库存。');
+      } else if (allow && !allowedOffers.length) {
+        reason_code = 'special_no_stock';
+        reason = '特殊需求指定仓无库存';
+        reason_text = '特殊需求指定仓「' + allowStr + '」没有该SKU库存；' +
+          (dist.length
+            ? '该SKU实际有库存的仓：' + fmtDist(dist) + '（特殊需求不自动换仓，如要改仓请修改「特殊需求指定仓清单」）'
+            : '库存清单里该SKU没有可调拨库存（已排除 KH-Wayfair-CG 平台仓）') +
+          (unknownAllow.length
+            ? '；另外指定仓「' + unknownAllow.join('、') + '」不在库存表的仓库列表中，请检查仓库名是否写错'
+            : '');
+      } else if (allow) {
+        reason_code = 'special_short';
+        reason = '特殊需求指定仓可分配不足（不换仓）';
+        reason_text = '特殊需求指定仓「' + allowStr + '」可调拨库存不足（每仓保留硬底 5 件）；需求 ' + demand +
+          ' 件，已调拨 ' + allocated + ' 件，还差 ' + gap + ' 件（不换仓）' +
+          (dist.length ? '；库存分布：' + fmtDist(dist) : '');
+      } else if (!dist.length) {
+        reason_code = 'no_stock';
+        reason = '无库存记录';
+        reason_text = '库存清单里没有该SKU的可调拨库存（已排除 KH-Wayfair-CG 平台仓）';
+      } else if (allocated === 0 && maxStock <= ALLOC_CONST.SAFETY_HARD) {
+        reason_code = 'safety_blocked';
+        reason = '安全库存不可用/无货';
+        reason_text = '该SKU各仓库存都不超过 5 件（安全库存硬底线不可动用）；库存分布：' + fmtDist(dist);
+      } else {
+        reason_code = 'short';
+        reason = '全仓可分配不足';
+        reason_text = '全部海外仓合计可调拨量不足（每仓每SKU 保留硬底 5 件）；需求 ' + demand +
+          ' 件，已调拨 ' + allocated + ' 件，还差 ' + gap + ' 件；库存分布：' + fmtDist(dist);
+      }
+      stockGap.push({
+        sku: sku, demand_qty: demand, allocated_qty: allocated, gap_qty: gap,
+        hardAvail: allocated, reason: reason, reason_code: reason_code, reason_text: reason_text,
+        special_restricted: !!allow, special_warehouses: allowRaw,
+        stock_dist: dist, unknown_warehouses: unknownAllow,
+        alloc_by_wh: allocWh[sku] || {}
+      });
+    });
+    var unplaced = [];
     (splitResults || []).forEach(function (sr) {
       (sr.unplaced || []).forEach(function (u) {
         unplaced.push({
           warehouse_code: u.warehouse_code || sr.warehouse_code || '',
-          sku: u.sku, reason: u.reason || '几何/载重装不下', qty: qtyOf(u),
-          pack_short_qty: qtyOf(u)
+          sku: u.sku, reason: u.reason || '几何/载重装不下', qty: qtyOf(u)
         });
       });
     });
@@ -655,6 +773,184 @@
         return (Array.isArray(w) ? w.length : (w ? 1 : 0)) ? 1 : 0;
       })
     };
+  }
+
+  // ---------- 调拨看板（SKU × 仓库矩阵，可人工编辑）----------
+  // 2026-12-17 新增：计算完成后生成「需求 SKU × 仓库」的看板模型：
+  //   行=需求 SKU（含需求/单件体积/特殊指定仓/各仓原始库存+可调拨上限/上次分配量）
+  //   列=该需求涉及到的仓库（有库存或有调拨量），按调拨量、库存量降序。
+  // 编辑只改草稿 draft = { sku: { wh: qty } }；点「按看板重算凑车」由 boardToLines 生成 lines 重跑车次。
+  // 口径：无库存的仓不可调拨（锁定）；特殊需求指定仓之外的仓不可编辑（锁定）；
+  //       单仓可调拨上限 = max(原始库存 − 硬底5, 0)；合计超需求只标红提示、允许继续（用户 2026-12-17 拍板）。
+  function buildBoardModel(demandRows, lines, stock, specialMap, dimBySku) {
+    var stockIdx = {}, names = {};
+    (stock || []).forEach(function (s) {
+      var sku = String(s.sku || ''); var wh = String(s.warehouse_code || '');
+      if (!sku || !wh) return;
+      if (!stockIdx[sku]) stockIdx[sku] = {};
+      if (!stockIdx[sku][wh]) stockIdx[sku][wh] = { orig: 0, name: s.warehouse_name || '' };
+      stockIdx[sku][wh].orig += num(s.available_qty);
+      if (!stockIdx[sku][wh].name && s.warehouse_name) stockIdx[sku][wh].name = s.warehouse_name;
+      if (!names[wh] && s.warehouse_name) names[wh] = s.warehouse_name;
+    });
+    var dem = {}, order = [];
+    (demandRows || []).forEach(function (d) {
+      var sku = String(d.sku || ''); if (!sku) return;
+      if (!dem[sku]) { dem[sku] = { sku: sku, demand_qty: 0 }; order.push(sku); }
+      dem[sku].demand_qty += Math.max(0, Math.floor(num(d.demand_qty)));
+    });
+    var allocBySku = {};
+    (lines || []).forEach(function (l) {
+      var q = qtyOf(l); if (!(q > 0)) return;
+      var sku = String(l.sku || ''); var wh = String(l.warehouse_code || '');
+      if (!sku || !wh) return;
+      if (!allocBySku[sku]) allocBySku[sku] = {};
+      allocBySku[sku][wh] = num(allocBySku[sku][wh]) + q;
+    });
+    var whStat = {};
+    order.forEach(function (sku) {
+      var si = stockIdx[sku] || {};
+      Object.keys(si).forEach(function (wh) {
+        whStat[wh] = whStat[wh] || { alloc: 0, stock: 0 };
+        whStat[wh].stock += num(si[wh].orig);
+      });
+      var as = allocBySku[sku] || {};
+      Object.keys(as).forEach(function (wh) {
+        whStat[wh] = whStat[wh] || { alloc: 0, stock: 0 };
+        whStat[wh].alloc += num(as[wh]);
+      });
+    });
+    var warehouses = Object.keys(whStat).sort(function (a, b) {
+      return (whStat[b].alloc - whStat[a].alloc) || (whStat[b].stock - whStat[a].stock) ||
+             String(a).localeCompare(String(b));
+    });
+    var rows = order.map(function (sku) {
+      var si = stockIdx[sku] || {};
+      var stockQty = {}, hard = {};
+      Object.keys(si).forEach(function (wh) {
+        stockQty[wh] = num(si[wh].orig);
+        hard[wh] = Math.max(stockQty[wh] - ALLOC_CONST.SAFETY_HARD, 0);
+      });
+      var allow = allowedWarehouses({ sku: sku }, specialMap);
+      return {
+        sku: sku,
+        unit_volume_m3: unitVolOf(sku, dimBySku),
+        demand_qty: dem[sku].demand_qty,
+        special: allow ? allow.raw.slice() : [],
+        allow_keys: allow ? allow.keys : null,
+        alloc: allocBySku[sku] || {},
+        stock: stockQty,
+        hard: hard
+      };
+    });
+    return { warehouses: warehouses, rows: rows, warehouse_stat: whStat, names: names };
+  }
+
+  // 草稿 → 行摘要：合计/未满足/超出/每格状态（overStock=超可调拨库存；overDemand=合计超需求）
+  function boardSummary(board, draft) {
+    var rows = {}, totals = { demand: 0, alloc: 0, gap: 0, excess: 0,
+                              overStockCells: 0, lockedCells: 0, overDemandRows: 0 };
+    var list = (board && board.rows) || [];
+    list.forEach(function (r) {
+      var d = (draft && draft[r.sku]) || {};
+      var whs = {}, k;
+      Object.keys(r.stock || {}).forEach(function (w) { whs[w] = 1; });
+      Object.keys(d).forEach(function (w) { whs[w] = 1; });
+      var cells = {}, alloc = 0;
+      Object.keys(whs).forEach(function (wh) {
+        var rawQ = Math.max(0, Math.floor(num(d[wh])));
+        var hasStock = Object.prototype.hasOwnProperty.call(r.stock || {}, wh) && num(r.stock[wh]) > 0;
+        var locked = !hasStock || !!(r.allow_keys && !r.allow_keys[whKey(wh)]);
+        // 锁定仓（特殊需求指定仓之外 / 无库存仓）强制 0，并计违规次数（用于阻止重算）
+        var q = locked ? 0 : rawQ;
+        if (locked && rawQ > 0) totals.lockedCells++;
+        var hard = num((r.hard || {})[wh]);
+        var overStock = !locked && q > hard;
+        if (overStock) totals.overStockCells++;
+        alloc += q;
+        cells[wh] = { qty: q, raw_qty: rawQ, locked: locked, overStock: overStock,
+                      orig: num((r.stock || {})[wh]), hard: hard };
+      });
+      var demand = Math.max(0, Math.floor(num(r.demand_qty)));
+      var excess = Math.max(0, alloc - demand);
+      var gap = Math.max(0, demand - alloc);
+      var cellStatus = {}, stockRemain = {};
+      Object.keys(cells).forEach(function (wh) {
+        var c = cells[wh];
+        cellStatus[wh] = c.overStock ? 'overStock'
+          : ((c.locked && c.raw_qty > 0) ? 'locked'
+            : ((excess > 0 && c.qty > 0) ? 'overDemand' : 'ok'));
+        if (c.orig > 0) stockRemain[wh] = Math.max(0, c.orig - c.qty);
+      });
+      if (excess > 0) totals.overDemandRows++;
+      rows[r.sku] = { sku: r.sku, demand: demand, alloc: alloc, gap: gap, excess: excess,
+                      cells: cells, cell_status: cellStatus, stock_remain: stockRemain };
+      totals.demand += demand; totals.alloc += alloc; totals.gap += gap; totals.excess += excess;
+    });
+    return { rows: rows, totals: totals, ok: totals.overStockCells === 0 && totals.lockedCells === 0 };
+  }
+
+  // 从 lines 生成看板初始草稿（每个需求 SKU 都有键，方便渲染）
+  function boardDraftFromLines(board, lines) {
+    var draft = {};
+    (lines || []).forEach(function (l) {
+      var q = qtyOf(l); if (!(q > 0)) return;
+      var sku = String(l.sku || ''); var wh = String(l.warehouse_code || '');
+      if (!sku || !wh) return;
+      if (!draft[sku]) draft[sku] = {};
+      draft[sku][wh] = num(draft[sku][wh]) + q;
+    });
+    ((board && board.rows) || []).forEach(function (r) { if (!draft[r.sku]) draft[r.sku] = {}; });
+    return draft;
+  }
+
+  // 看板草稿 → 选仓 lines（用于「按看板重算凑车」；字段与 selectWarehouse 输出对齐，下游 merge/split 口径零改动）
+  function boardToLines(demandRows, board, draft) {
+    var sum = boardSummary(board, draft);
+    var demandBySku = {};
+    (demandRows || []).forEach(function (d) {
+      var sku = String(d.sku || ''); if (!sku) return;
+      if (!demandBySku[sku]) demandBySku[sku] = d;
+    });
+    var names = (board && board.names) || {};
+    var lines = [];
+    (board.rows || []).forEach(function (r) {
+      var sku = r.sku;
+      var d = demandBySku[sku] || { sku: sku, demand_qty: r.demand_qty };
+      var s = sum.rows[sku] || { cells: {}, alloc: 0, gap: r.demand_qty, demand: r.demand_qty };
+      var demand = s.demand;
+      Object.keys(s.cells).forEach(function (wh) {
+        var c = s.cells[wh];
+        if (!(c.qty > 0)) return;
+        var orig = c.orig;
+        var softAvail = Math.max(orig - ALLOC_CONST.SAFETY_SOFT, 0);
+        var usedBuf = c.qty > softAvail;
+        lines.push(Object.assign({}, d, {
+          sku: sku, stock_sku: sku, warehouse_code: wh, warehouse_name: names[wh] || '',
+          available_qty: orig, snapshot_date: d.snapshot_date || '',
+          demand_qty: demand, final_qty: c.qty,
+          allocatable_qty: c.hard, allocatable_soft: softAvail,
+          leftover: Math.max(0, orig - c.qty), gapQty: 0,
+          usedSafetyBuffer: usedBuf,
+          safetyStockUsed: usedBuf ? '已动用安全库存至硬底线' : '否',
+          status: '待凑车',
+          special_restricted: !!(r.special && r.special.length),
+          special_warehouses: r.special || [],
+          manual_board: true
+        }));
+      });
+      if (s.gap > 0) {
+        lines.push(Object.assign({}, d, {
+          sku: sku, stock_sku: sku, warehouse_code: '', warehouse_name: '', available_qty: 0,
+          demand_qty: demand, final_qty: 0, gapQty: s.gap,
+          usedSafetyBuffer: false, safetyStockUsed: '否', status: '未装车',
+          reason: '看板人工分配未满足需求', reason_code: 'manual_short', stock_dist: [],
+          special_restricted: !!(r.special && r.special.length),
+          special_warehouses: r.special || []
+        }));
+      }
+    });
+    return lines;
   }
 
   // ---------- 视图/校验辅助 ----------
@@ -769,6 +1065,8 @@
     collectGaps: collectGaps, summary: summary, validateData: validateData,
     buildStockBySku: buildStockBySku, buildDimBySku: buildDimBySku, buildSpecialMap: buildSpecialMap,
     computeRemainingStock: computeRemainingStock, lookupWhRemaining: lookupWhRemaining, lookupSkuRemaining: lookupSkuRemaining,
+    buildBoardModel: buildBoardModel, boardSummary: boardSummary, boardDraftFromLines: boardDraftFromLines, boardToLines: boardToLines,
+    specialFor: specialFor, whKey: whKey,
     applyOptimize: applyOptimize,
     utils: { num: num, r2: r2, sum: sum, qtyOf: qtyOf, cloneLine: cloneLine }
   };

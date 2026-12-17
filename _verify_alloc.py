@@ -267,40 +267,27 @@ except Exception as e:
     ck('A-09', 'admin放行/sub与anon全403', False, 'EXC %s' % e)
 
 # ---------------------------------------------------------------------
-# A-10 导出 5 sheet 与列字段（静态契约：检查导出实现含5 sheet名与关键列）
+# A-10 导出 4 sheet（2026-12-17 用户拍板精简：调拨看板/调拨明细/凑车明细/参数快照）
+#   旧口径「5 sheet + 30 列复杂主表 + 7 个中英并列列头」随用户本次要求作废，断言同步改口径。
 # ---------------------------------------------------------------------
 try:
     appjs = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
-    need_sheets = ['最终调拨需求', '凑车明细', '缺口', '未装车', '参数快照']
-    # 团长终裁 / PM 已纠偏 PRD 5.5 第296-300行：中英并列口径（不再用"纯中文"或"纯英文"方案）
-    #   列头 = 「中文显示(英文字段名)」并列；唯一硬约束=列头含标准英文字段名，中文显示仍在、不要求全等。
-    #   中文显示允许简写（人工削减数量/安全库存动用均可）。
-    # 团长/PM 唯一终裁（PRD 5.5 第296-300行）：列头 = 权威中文全称(英文字段名) 并列，
-    # 必须逐字用权威中文全称、不得简写；验证按「列头同时含权威中文全称 + 标准英文字段名」判定。
-    # 7 列固定清单：库存缺口数量(gap_qty)/装箱未装下缺口(pack_short_qty)/人工优化削减数量(optimize_reduce_qty)/
-    #   是否动用安全库存(safety_stock_used)/账面/实装异常标记(volume_anomaly_flag)/
-    #   转单组ID(transfer_group_id)/主SKU(master_sku)
-    pair_keys = [
-        '库存缺口数量(gap_qty)', '装箱未装下缺口(pack_short_qty)',
-        '人工优化削减数量(optimize_reduce_qty)', '是否动用安全库存(safety_stock_used)',
-        '账面/实装异常标记(volume_anomaly_flag)', '转单组ID(transfer_group_id)',
-        '主SKU(master_sku)',
-    ]
-    # 精确匹配完整列头键串（形如 '中文全称(英文字段名)':），避免"中文出现在车卡文案里就算过"的假阳性
-    import re as _re
-    key_hits = {k: bool(_re.search(r"'%s'\s*:" % _re.escape(k), appjs)) for k in pair_keys}
-    # 简写禁用：这些简写若作为列头键出现即不合规
-    forbidden_short = {k: bool(_re.search(r"'%s'\s*:" % _re.escape(k), appjs))
-                       for k in ('人工削减数量', '安全库存动用', '人工削减数量(optimize_reduce_qty)',
-                                 '安全库存动用(safety_stock_used)')}
-    sheet_hits = {s: (s in appjs) for s in need_sheets}
-    ok = all(sheet_hits.values()) and all(key_hits.values()) and not any(forbidden_short.values())
-    ck('A-10', '导出5 sheet与权威中文全称列头', ok,
-       {'sheets': sheet_hits, 'fullname_header_keys': key_hits,
-        'forbidden_short_as_header': forbidden_short,
-        'note': '精确匹配7个「中文全称(英文字段名)」列头键、且简写未作列头；按 PRD 5.5 第296-300行终裁'})
+    need_sheets = ['调拨看板', '调拨明细', '凑车明细', '参数快照']
+    sheet_hits = {sh: (("'%s'" % sh) in appjs) for sh in need_sheets}
+    builders = all(('function build%sSheet' % n) in appjs for n in ('Board', 'Detail', 'Cars', 'Param'))
+    called = all(('build%sSheet(wb, res)' % n) in appjs for n in ('Board', 'Detail', 'Cars', 'Param'))
+    old_complex_gone = ('人工优化削减数量(optimize_reduce_qty)' not in appjs
+                        and 'function buildMainSheet' not in appjs
+                        and 'function buildRemainingSheet' not in appjs)
+    board_cols = ('本仓调拨数量' in appjs and '本仓原始库存' in appjs
+                  and '调拨后本仓剩余' in appjs and '该SKU未满足数量' in appjs
+                  and '调拨后海外仓总剩余' in appjs)
+    ok = all(sheet_hits.values()) and builders and called and old_complex_gone and board_cols
+    ck('A-10', '导出4表(看板/明细/凑车/参数)+去复杂主表', ok,
+       {'sheets': sheet_hits, 'builders': builders, 'called': called,
+        'oldComplexRemoved': old_complex_gone, 'detailCols': board_cols})
 except Exception as e:
-    ck('A-10', '导出5 sheet与权威中文全称列头', False, 'EXC %s' % e)
+    ck('A-10', '导出4表(看板/明细/凑车/参数)+去复杂主表', False, 'EXC %s' % e)
 
 # ---------------------------------------------------------------------
 # A-11 不跨仓混装：mergeForTruck 按仓分桶，每车单一仓
@@ -763,19 +750,19 @@ except Exception as e:
     ck('G-03', '剩余不为负+无记录返回null', False, 'EXC %s' % e)
 
 try:
-    # G-04: 页面车卡两列 + 导出主表两列 + 新 sheet 已接线。
+    # G-04: 页面车卡两列 + 看板/导出明细口径 + 挂接计算（随导出4表改造同步改断言）
     js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
     ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
     car_cols = '本仓剩余' in js and '海外总剩余' in js
-    main_cols = '调拨后本仓剩余(warehouse_remaining_qty)' in js and '调拨后海外仓总剩余(overseas_remaining_qty)' in js
-    sheet = 'buildRemainingSheet' in js and "'调拨后剩余库存'" in js and 'buildRemainingSheet(wb, res)' in js
+    detail_cols = all(k in js for k in ('调拨后本仓剩余', '本仓原始库存', '调拨后海外仓总剩余', '该SKU未满足数量'))
+    board_cols = '调拨后剩余' in js and 'boardSummary' in js
     wired = 'A.computeRemainingStock(runtime.stock, allCars, demand)' in js
     fn = 'computeRemainingStock' in ad and 'lookupWhRemaining' in ad
-    ck('G-04', '页面车卡+导出主表+新sheet+挂接计算',
-       car_cols and main_cols and sheet and wired and fn,
-       {'car': car_cols, 'main': main_cols, 'sheet': sheet, 'wired': wired, 'fn': fn})
+    ck('G-04', '车卡剩余列+导出明细/看板剩余列+挂接计算',
+       car_cols and detail_cols and board_cols and wired and fn,
+       {'car': car_cols, 'detail': detail_cols, 'board': board_cols, 'wired': wired, 'fn': fn})
 except Exception as e:
-    ck('G-04', '页面车卡+导出主表+新sheet+挂接计算', False, 'EXC %s' % e)
+    ck('G-04', '车卡剩余列+导出明细/看板剩余列+挂接计算', False, 'EXC %s' % e)
 
 # =====================================================================
 # H 系列（2026-12-17）：入口收敛到根路径 / + 凑车去上传定位
@@ -903,6 +890,135 @@ try:
        {'default': default_on, 'ui': ui, 'wired': wired, 'snap': snap, 'lib': lib})
 except Exception as e:
     ck('J-04', '凑满开关默认开+UI/计算/快照/导出链路接通', False, 'EXC %s' % e)
+
+# =====================================================================
+# K 系列（2026-12-17）：缺口诊断重写 + 可编辑调拨看板 + 异常页/导出精简
+# =====================================================================
+try:
+    # K-01: 特殊指定仓无库存要能指明「该SKU实际有货的仓」；SKU/仓库大小写空格容错
+    js_k01 = (
+        "var stock=[{sku:'CHAY1684-IVY',warehouse_code:'KH-LA-JD05',available_qty:20},"
+        "{sku:'CHAY1684-IVY',warehouse_code:'KH-Houston-4PX',available_qty:10}];"
+        "var sm=A.buildSpecialMap([{sku:' chay1684-ivy ',warehouses:[' KH-LA-DC ']}]);"
+        "var sb=A.buildStockBySku(stock);"
+        "var lines=A.selectWarehouse([{sku:'CHAY1684-IVY',demand_qty:10,special_warehouses:['KH-LA-DC']}],sb,sm);"
+        "var gaps=A.collectGaps([{sku:'CHAY1684-IVY',demand_qty:10,special_warehouses:['KH-LA-DC']}],lines,[],sb,sm);"
+        "console.log(JSON.stringify({code:lines[0].reason_code,reason:lines[0].reason,"
+        "dist:lines[0].stock_dist,gap:gaps.stockGap[0],nGaps:gaps.stockGap.length}));"
+    )
+    r = run_node(js_k01)
+    g = r['gap']
+    ok = (r['code'] == 'special_no_stock' and r['reason'] == '特殊需求指定仓无库存'
+          and r['nGaps'] == 1 and g['reason_code'] == 'special_no_stock'
+          and g['allocated_qty'] == 0 and g['gap_qty'] == 10
+          and len(g['stock_dist']) == 2
+          and ('KH-LA-JD05 20件' in g['reason_text'])
+          and ('该SKU实际有库存的仓' in g['reason_text'])
+          and ('不在库存表的仓库列表' in g['reason_text']))
+    ck('K-01', '特殊指定仓无库存->写明实际有货仓+拼写提示', ok,
+       {'code': r['code'], 'nGaps': r['nGaps'], 'text': g['reason_text'][:120]})
+except Exception as e:
+    ck('K-01', '特殊指定仓无库存->写明实际有货仓+拼写提示', False, 'EXC %s' % e)
+
+try:
+    # K-02: collectGaps 按 SKU 汇总——一个 SKU 一行、不重复；各种原因分类正确
+    js_k02 = (
+        "var demand=[{sku:'OK1',demand_qty:10},{sku:'SAFE',demand_qty:10},"
+        "{sku:'SP',demand_qty:10},{sku:'FULL',demand_qty:10}];"
+        "var stock=[{sku:'OK1',warehouse_code:'LAX',available_qty:20},"
+        "{sku:'SAFE',warehouse_code:'LAX',available_qty:3},"
+        "{sku:'SP',warehouse_code:'LAX',available_qty:20},"
+        "{sku:'FULL',warehouse_code:'LAX',available_qty:20}];"
+        "var sb=A.buildStockBySku(stock);"
+        "var sm=A.buildSpecialMap([{sku:'SP',warehouses:['SFO']}]);"
+        "var d2=demand.map(function(d){var ws=sm[d.sku]||[];return Object.assign({},d,{special_warehouses:ws});});"
+        "var lines=A.selectWarehouse(d2,sb,sm);"
+        "var gaps=A.collectGaps(d2,lines,[],sb,sm);"
+        "console.log(JSON.stringify({n:gaps.stockGap.length,"
+        "skus:gaps.stockGap.map(function(x){return x.sku;}),"
+        "by:gaps.stockGap.reduce(function(m,x){m[x.sku]={code:x.reason_code,gap:x.gap_qty,alloc:x.allocated_qty};return m;},{})}));"
+    )
+    r = run_node(js_k02)
+    b = r['by']
+    ok = (r['n'] == 2 and sorted(r['skus']) == ['SAFE', 'SP']
+          and b['SAFE']['code'] == 'safety_blocked' and b['SAFE']['gap'] == 10 and b['SAFE']['alloc'] == 0
+          and b['SP']['code'] == 'special_no_stock' and b['SP']['gap'] == 10
+          and 'OK1' not in b and 'FULL' not in b)
+    ck('K-02', 'collectGaps按SKU汇总不重复+原因分类', ok, r)
+except Exception as e:
+    ck('K-02', 'collectGaps按SKU汇总不重复+原因分类', False, 'EXC %s' % e)
+
+try:
+    # K-03: 看板模型/校验/转 lines——特殊仓锁定、无库存锁定、超需求标overDemand(允许)、超库存overStock(阻断)、未满足行
+    js_k03 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:5}];"
+        "var stock=[{sku:'S1',warehouse_code:'KH-LA-JD05',available_qty:20},"
+        "{sku:'S1',warehouse_code:'KH-Houston-4PX',available_qty:10},"
+        "{sku:'S2',warehouse_code:'KH-LA-JD05',available_qty:30},"
+        "{sku:'S2',warehouse_code:'KH-Houston-4PX',available_qty:50}];"
+        "var sm=A.buildSpecialMap([{sku:'S2',warehouses:['KH-LA-JD05']}]);"
+        "var dims={'S1':{unit_volume_m3:1},'S2':{unit_volume_m3:2}};"
+        "var d2=demand.map(function(d){var ws=sm[d.sku]||[];return Object.assign({},d,{special_warehouses:ws});});"
+        "var model=A.buildBoardModel(d2,[],stock,sm,dims);"
+        "var draft={S1:{'KH-LA-JD05':8,'KH-Houston-4PX':5},S2:{}};"
+        "var sum=A.boardSummary(model,draft);"
+        "var overDraft={S1:{'KH-LA-JD05':16},S2:{}};"
+        "var sumOver=A.boardSummary(model,overDraft);"
+        "var lockDraft={S1:{},S2:{'KH-Houston-4PX':3}};"
+        "var sumLock=A.boardSummary(model,lockDraft);"
+        "var okDraft={S1:{'KH-LA-JD05':8,'KH-Houston-4PX':2},S2:{}};"
+        "var lines=A.boardToLines(d2,model,okDraft);"
+        "var s2=sum.rows['S2'];"
+        "console.log(JSON.stringify({rows:model.rows.map(function(r){return r.sku;}),"
+        "whs:model.warehouses,s1:sum.rows['S1'],t:sum.totals,"
+        "overCells:sumOver.totals.overStockCells,overOk:sumOver.ok,"
+        "lockCells:sumLock.totals.lockedCells,lockOk:sumLock.ok,s2cell:sumLock.rows['S2'].cells['KH-Houston-4PX'],"
+        "lines:lines.map(function(l){return {sku:l.sku,wh:l.warehouse_code,q:l.final_qty,rc:l.reason_code||''};}),"
+        "s2cells:s2.cells}));"
+    )
+    r = run_node(js_k03)
+    s1 = r['s1']
+    ok = (r['rows'] == ['S1', 'S2']
+          and set(r['whs']) == {'KH-LA-JD05', 'KH-Houston-4PX'}
+          and s1['demand'] == 10 and s1['alloc'] == 13 and s1['excess'] == 3 and s1['gap'] == 0
+          and s1['cell_status']['KH-LA-JD05'] == 'overDemand'
+          and r['overCells'] == 1 and r['overOk'] is False
+          and r['lockCells'] == 1 and r['lockOk'] is False
+          and r['s2cell']['locked'] is True and r['s2cell']['qty'] == 0
+          and len(r['lines']) == 3
+          and any(x['wh'] == 'KH-LA-JD05' and x['q'] == 8 for x in r['lines'])
+          and any(x['rc'] == 'manual_short' and x['q'] == 0 for x in r['lines'])
+          and 'KH-Houston-4PX' in r['s2cells'] and r['s2cells']['KH-Houston-4PX']['locked'] is True)
+    ck('K-03', '看板模型/特殊仓锁定/超需求标红/超库存阻断/转lines', ok,
+       {'t': r['t'], 'overCells': r['overCells'], 'lockCells': r['lockCells'],
+        'lineQtySum': sum(x['q'] for x in r['lines'])})
+except Exception as e:
+    ck('K-03', '看板模型/特殊仓锁定/超需求标红/超库存阻断/转lines', False, 'EXC %s' % e)
+
+try:
+    # K-04: 前端看板 UI / 异常页 / 特殊清单核对 / 导出接线 静态契约
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    tab = 'data-tab="board"' in html and 'id="pane-board"' in html and 'id="boardHost"' in html
+    board_ui = all(k in js for k in ('function renderBoard', 'function bindBoardEvents',
+                                     'function onBoardInput', 'function recomputeFromBoard',
+                                     'btnBoardRecompute', 'data-rest-wh'))
+    lock_ui = ('class="bc-cell locked"' in js and '特殊需求指定仓：只能从' in js and '🔒' in js)
+    red_ui = ("'overDemand'" in js and "input.over" in html and "input.bad" in html
+              and '超出需求' in js)
+    gap_ui = ('function renderGaps' in js and '原因（大白话）' in js and 'reason_text' in js
+              and '装车异常（几何/载重装不下' in js)
+    special_diag = ('function renderSpecialDiag' in js and 'id="specialDiag"' in html)
+    dirty_guard = ('runtime.board && runtime.board.dirty' in js and '请先点「按看板重算凑车」再导出' in js
+                   and '按看板重算凑车' in js)
+    ecs = (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8')
+    ecs_046 = '4.46' in ecs
+    ok = tab and board_ui and lock_ui and red_ui and gap_ui and special_diag and dirty_guard and ecs_046
+    ck('K-04', '看板UI(锁定/超额标红/重算)+异常页+特殊核对+导出护栏+4.46', ok,
+       {'tab': tab, 'board': board_ui, 'lock': lock_ui, 'red': red_ui, 'gap': gap_ui,
+        'specialDiag': special_diag, 'dirtyGuard': dirty_guard, 'ecs446': ecs_046})
+except Exception as e:
+    ck('K-04', '看板UI(锁定/超额标红/重算)+异常页+特殊核对+导出护栏+4.46', False, 'EXC %s' % e)
 
 # =====================================================================
 print('=' * 78)
