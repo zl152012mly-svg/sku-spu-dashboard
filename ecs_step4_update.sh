@@ -70,6 +70,7 @@ pull ddl_notify_config.example.json ddl_notify_config.example.json   # 字段说
 pull templates/index.html    templates/index.html
 pull templates/na_index.html templates/na_index.html
 pull templates/console_index.html templates/console_index.html   # 界面改版：/console 统一工作台
+pull templates/login.html    templates/login.html              # 2026-12-17 入口收敛: 登录成功跳根路径 /（漏拉会跳已关闭的 /console 404）
 pull static/app.js           static/app.js
 pull static/style.css        static/style.css                  # 2026-11-09 补漏: 阶段0补修的 .pg-actions 失败出口样式
 pull static/libs/jszip.min.js static/libs/jszip.min.js         # 2026-12-03 方案B: 浏览器本地瘦身 xlsx (剥离产品图)
@@ -890,12 +891,14 @@ H5=$(count_in "$APP/static/alloc_app.js" "na-console-nav")
 H6=$(count_in "$APP/templates/console_index.html" "na-focus-source")
 H7=$(count_in "$APP/templates/na_index.html" "focusSourceCard")
 H8=$(count_in "$APP/templates/na_index.html" "na-focus-source")
+H9=$(count_in "$APP/templates/login.html" "location.href = '/'")
 [ "$H1" -ge 1 ] && ok "app.py 根路径 / 已是工作台" || bad "根路径未挂工作台"
 [ "$H2" -ge 1 ] && ok "清洗看板改挂 /clean" || bad "缺少 /clean 路由，工作台清洗 iframe 会 404"
 [ "$H3" -ge 1 ] && ok "旧 /console 入口显式关闭(404)" || bad "/console 未关闭"
 [ "$H4" -ge 1 ] && ok "工作台清洗 iframe 指向 /clean" || bad "清洗 iframe 仍指向根路径会自嵌"
 [ "$H5" -ge 1 ] && ok "凑车去上传改 postMessage 协议" || bad "凑车去上传仍是整页跳出"
 [ "$H6" -ge 1 ] && [ "$H7" -ge 1 ] && [ "$H8" -ge 1 ] && ok "切系统设置+定位数据源卡片链路就位" || bad "数据源卡片定位链路缺失"
+[ "$H9" -ge 1 ] && ok "登录成功跳根路径 /（login.html 已拉取）" || bad "login.html 仍是旧跳转 /console，登录后会 404——检查是否漏拉 login.html"
 echo "  提示: 入口=http://47.83.129.85:8092（根路径）；/console 已关闭；清洗看板 /clean。"
 echo "  提示: 凑车页缺数据源点「去上传」→ 留工作台切系统设置并高亮对应卡片，不再跳出丢导航。"
 
