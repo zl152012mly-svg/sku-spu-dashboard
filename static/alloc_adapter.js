@@ -953,6 +953,224 @@
     return lines;
   }
 
+  // ---------- 线下凑车表导入（2026-12-17 新增）----------
+  // 线下格式：第1列 SKU，后面每两列一组「仓库（编码或名称） + 调拨数量」，可连续多组：
+  //   SKU | KH-LA-JD05 | 10 | KH-HOU-4PX | 5 | ...
+  // 表头行可有可无（含 SKU/仓库/调拨数量/数量 等字样自动跳过）；合计/小计/总计行跳过。
+  // 规则与看板一致：无库存仓 / 特殊指定仓之外的仓不可调拨 → 忽略并报告（不写草稿，避免锁死无输入框）；
+  //   单格超可调拨上限（原始库存−硬底5）保留数量并报告，由看板标红阻断重算（用户 2026-12-17 拍板）；
+  //   合计超需求保留并报告（看板标红但允许继续）。
+  // 返回 { draft, report }；draft 可直接作为看板草稿。
+  function parseOfflineBoardRows(rows, board) {
+    var rowByKey = {}, rowBySku = {};
+    ((board && board.rows) || []).forEach(function (r) {
+      rowBySku[r.sku] = r; rowByKey[skuKey(r.sku)] = r;
+    });
+    // 仓库编码/名称 → 规范编码（忽略大小写与空白；编码优先，其次名称）
+    var codeKeys = {}, nameKeys = {};
+    ((board && board.warehouses) || []).forEach(function (wh) { codeKeys[whKey(wh)] = wh; });
+    ((board && board.rows) || []).forEach(function (r) {
+      Object.keys(r.stock || {}).forEach(function (wh) { if (!codeKeys[whKey(wh)]) codeKeys[whKey(wh)] = wh; });
+    });
+    var names = (board && board.names) || {};
+    Object.keys(names).forEach(function (wh) {
+      var nm = names[wh];
+      if (nm && !nameKeys[whKey(nm)]) nameKeys[whKey(nm)] = wh;
+      if (!codeKeys[whKey(wh)]) codeKeys[whKey(wh)] = wh;
+    });
+    var report = {
+      dataRows: 0, matchedRows: 0, cells: 0, zeroIgnored: 0, duplicateCells: 0,
+      unknownSkus: [], unknownWarehouses: [], noStockCells: [], lockedCells: [],
+      invalidCells: [], overStockCells: [], overDemandSkus: []
+    };
+    var draft = {};
+    function toQty(v) {
+      if (typeof v === 'number') return Math.floor(isFinite(v) ? v : 0);
+      var s = String(v == null ? '' : v).replace(/[,\s\u3000]/g, '');
+      if (!s) return 0;
+      var x = parseFloat(s);
+      return isFinite(x) ? Math.floor(x) : NaN;
+    }
+    function isHeaderRow(arr) {
+      var first = String(arr[0] == null ? '' : arr[0]).trim();
+      if (/^(sku|sku名称|货号|货品|货品名称|商品|商品名称|产品|产品名称|品名)$/i.test(first)) return true;
+      for (var i = 0; i < arr.length; i++) {
+        var s = String(arr[i] == null ? '' : arr[i]).trim();
+        if (/^(仓库|仓库编码|仓库名称|调拨数量|数量|warehouse|qty)$/i.test(s)) return true;
+      }
+      return false;
+    }
+    function isSummaryRow(arr) {
+      var first = String(arr[0] == null ? '' : arr[0]).trim();
+      return /^(合计|小计|总计|total)$/i.test(first);
+    }
+    (rows || []).forEach(function (arr) {
+      if (!Array.isArray(arr)) return;
+      var nonEmpty = arr.some(function (c) { return String(c == null ? '' : c).trim() !== ''; });
+      if (!nonEmpty) return;
+      if (isHeaderRow(arr) || isSummaryRow(arr)) return;
+      var rawSku = String(arr[0] == null ? '' : arr[0]).trim();
+      if (!rawSku) return;
+      report.dataRows++;
+      var r = rowBySku[rawSku] || rowByKey[skuKey(rawSku)];
+      if (!r) {
+        if (report.unknownSkus.indexOf(rawSku) < 0) report.unknownSkus.push(rawSku);
+        return;
+      }
+      report.matchedRows++;
+      var sku = r.sku;
+      for (var i = 1; i < arr.length; i += 2) {
+        var whRaw = String(arr[i] == null ? '' : arr[i]).trim();
+        var qtyRaw = arr[i + 1];
+        var qtyText = String(qtyRaw == null ? '' : qtyRaw).trim();
+        var qty = toQty(qtyRaw);
+        if (!whRaw) {
+          if (qtyText !== '' && qty > 0) report.invalidCells.push({ sku: sku, wh: '', raw: qtyText, why: '有数量但仓库为空' });
+          continue;
+        }
+        if (!isFinite(qty)) {
+          if (qtyText !== '') report.invalidCells.push({ sku: sku, wh: whRaw, raw: qtyText, why: '数量不是数字' });
+          continue;
+        }
+        if (qty <= 0) { report.zeroIgnored++; continue; }
+        var key = whKey(whRaw);
+        var wh = codeKeys[key] || nameKeys[key] || '';
+        if (!wh) {
+          if (report.unknownWarehouses.indexOf(whRaw) < 0) report.unknownWarehouses.push(whRaw);
+          continue;
+        }
+        var hasStock = Object.prototype.hasOwnProperty.call(r.stock || {}, wh) && num(r.stock[wh]) > 0;
+        if (!hasStock) { report.noStockCells.push({ sku: sku, wh: wh, qty: qty }); continue; }
+        if (r.allow_keys && !r.allow_keys[whKey(wh)]) { report.lockedCells.push({ sku: sku, wh: wh, qty: qty }); continue; }
+        if (!draft[sku]) draft[sku] = {};
+        if (draft[sku][wh] !== undefined) report.duplicateCells++;
+        draft[sku][wh] = num(draft[sku][wh]) + qty;
+        report.cells++;
+      }
+    });
+    // 单格超可调拨上限：按「累加后的格子数量」报告（与看板判红同口径，含重复行累加）
+    ((board && board.rows) || []).forEach(function (r) {
+      var d = draft[r.sku] || {};
+      Object.keys(d).forEach(function (wh) {
+        var q = num(d[wh]);
+        var hard = num((r.hard || {})[wh]);
+        if (q > hard) report.overStockCells.push({ sku: r.sku, wh: wh, qty: q, hard: hard, orig: num((r.stock || {})[wh]) });
+      });
+    });
+    // 合计超需求（与看板同口径：超了允许继续，只标红）
+    var sum = boardSummary(board, draft);
+    ((board && board.rows) || []).forEach(function (r) {
+      var s = sum.rows[r.sku];
+      if (s && s.excess > 0) report.overDemandSkus.push({ sku: r.sku, demand: s.demand, alloc: s.alloc, excess: s.excess });
+    });
+    return { draft: draft, report: report };
+  }
+
+  // ---------- 线下凑车表·账面体积测算（2026-12-17 新增，入口2）----------
+  // 口径（用户 2026-12-17 拍板）：
+  //   · 输入 = 同一份线下凑车表解析出的草稿 { sku: { wh: qty } } + 看板模型（行带 unit_volume_m3 / 仓名）
+  //   · 只按「账面体积 = 调拨数量 × 单件体积」模拟装车：逐仓独立、不跨仓混装；
+  //   · 每车账面体积 ≤ 88 方（MAX_PACK_M3），整件装不下 → 拆到同仓下一车（单件不拆）；
+  //   · 装载率 = 账面体积 ÷ 90 × 100%；账面 ≥75 方 = 达标（起运门槛）；
+  //   · 不做 3D 实装、不走转单归并、不算缺口/剩余，也不改当前看板与凑车方案。
+  // 返回 { summary:{qty, volume, truckCount, reachedTrucks, underMinTrucks, warehouseCount},
+  //        warehouses:[{warehouse_code, name, qty, volume, truckCount, reachedTrucks, underMinTrucks, cars:[...]}],
+  //        cars:[{car_no, warehouse_code, book_vol, load_rate_pct, meets_min, qty, items:[...]}],
+  //        zeroVolSkus:[sku...] }
+  function estimateOfflineBookCars(draft, board, opts) {
+    opts = opts || {};
+    var MAX = num(opts.maxPackM3, ALLOC_CONST.MAX_PACK_M3);
+    var MIN = num(opts.minBookM3, ALLOC_CONST.MIN_BOOK_M3);
+    var NOM = num(opts.nominalM3, ALLOC_CONST.NOMINAL_M3);
+    var EPS = ALLOC_CONST.EPS;
+    var rows = (board && board.rows) || [];
+    var byWh = {}, whOrder = [], zeroVol = [];
+    rows.forEach(function (r) {
+      var d = (draft && draft[r.sku]) || {};
+      Object.keys(d).forEach(function (wh) {
+        var q = Math.floor(num(d[wh]));
+        if (!(q > 0)) return;
+        var uv = num(r.unit_volume_m3);
+        if (!(uv > 0)) { if (zeroVol.indexOf(r.sku) < 0) zeroVol.push(r.sku); return; }
+        if (whOrder.indexOf(wh) < 0) whOrder.push(wh);
+        (byWh[wh] = byWh[wh] || []).push({ sku: r.sku, wh: wh, qty: q, unit_volume_m3: uv, vol: q * uv });
+      });
+    });
+    // 仓顺序：按该仓总账面体积降序，同体积按仓码升序
+    var whs = whOrder.slice().sort(function (a, b) {
+      var va = sum(byWh[a], function (x) { return x.vol; });
+      var vb = sum(byWh[b], function (x) { return x.vol; });
+      return (vb - va) || String(a).localeCompare(String(b));
+    });
+    var allCars = [], warehouses = [];
+    var totals = { qty: 0, volume: 0, truckCount: 0, reachedTrucks: 0, underMinTrucks: 0, warehouseCount: 0 };
+    whs.forEach(function (wh) {
+      var items = byWh[wh];
+      var cars = [], cur = null;
+      function openCar() { cur = { items: [], vol: 0, qty: 0 }; return cur; }
+      function closeCar() {
+        if (!cur || !cur.items.length) { cur = null; return; }
+        var vol = cur.vol;
+        var no = cars.length + 1;
+        cars.push({
+          car_no: wh + '-' + (no < 10 ? '0' + no : '' + no),
+          warehouse_code: wh,
+          book_vol: r2(vol),
+          load_rate_pct: r2(loadRatePct(vol)),
+          meets_min: vol + EPS >= MIN,
+          qty: cur.qty,
+          items: cur.items
+        });
+        cur = null;
+      }
+      items.forEach(function (it) {
+        var left = it.qty;
+        // 单件体积超过整车硬上限：每件单独一车（账面口径如实标记）
+        if (it.unit_volume_m3 > MAX + EPS) {
+          while (left > 0) {
+            openCar();
+            cur.items.push({ sku: it.sku, wh: wh, qty: 1, unit_volume_m3: it.unit_volume_m3, vol: it.unit_volume_m3 });
+            cur.qty += 1; cur.vol += it.unit_volume_m3; left -= 1;
+            closeCar();
+          }
+          return;
+        }
+        while (left > 0) {
+          if (!cur) openCar();
+          var fit = Math.floor((MAX - cur.vol + 1e-6) / it.unit_volume_m3);
+          if (fit <= 0) {
+            if (cur.items.length) { closeCar(); openCar(); continue; }
+            fit = Math.max(1, Math.floor((MAX + 1e-6) / it.unit_volume_m3));
+          }
+          var put = Math.min(left, fit);
+          cur.items.push({ sku: it.sku, wh: wh, qty: put, unit_volume_m3: it.unit_volume_m3, vol: put * it.unit_volume_m3 });
+          cur.qty += put; cur.vol += put * it.unit_volume_m3; left -= put;
+          if (left > 0) closeCar();   // 本车已装到最大可装件数，余量开同仓下一车
+        }
+      });
+      closeCar();
+      var wQty = sum(cars, function (x) { return x.qty; });
+      var wRawVol = sum(byWh[wh], function (x) { return x.vol; });
+      var wReached = cars.filter(function (x) { return x.meets_min; }).length;
+      warehouses.push({
+        warehouse_code: wh,
+        name: ((board && board.names && board.names[wh]) || ''),
+        qty: wQty, volume: r2(wRawVol),
+        truckCount: cars.length, reachedTrucks: wReached, underMinTrucks: cars.length - wReached,
+        cars: cars
+      });
+      cars.forEach(function (x) { allCars.push(x); });
+      totals.qty += wQty;
+      totals.volume += wRawVol;
+      totals.truckCount += cars.length;
+      totals.reachedTrucks += wReached;
+      totals.underMinTrucks += cars.length - wReached;
+    });
+    totals.volume = r2(totals.volume);
+    totals.warehouseCount = warehouses.length;
+    return { summary: totals, warehouses: warehouses, cars: allCars, zeroVolSkus: zeroVol };
+  }
+
   // ---------- 视图/校验辅助 ----------
   // 2026-12-17: 校验范围从「全量尺寸表逐行」收窄到「需求实际引用到的 SKU」。
   // 旧实现遍历 15293 行尺寸表，任何无关行缺体积/毛重就整批拒绝计算；
@@ -1066,6 +1284,8 @@
     buildStockBySku: buildStockBySku, buildDimBySku: buildDimBySku, buildSpecialMap: buildSpecialMap,
     computeRemainingStock: computeRemainingStock, lookupWhRemaining: lookupWhRemaining, lookupSkuRemaining: lookupSkuRemaining,
     buildBoardModel: buildBoardModel, boardSummary: boardSummary, boardDraftFromLines: boardDraftFromLines, boardToLines: boardToLines,
+    parseOfflineBoardRows: parseOfflineBoardRows,
+    estimateOfflineBookCars: estimateOfflineBookCars,
     specialFor: specialFor, whKey: whKey,
     applyOptimize: applyOptimize,
     utils: { num: num, r2: r2, sum: sum, qtyOf: qtyOf, cloneLine: cloneLine }

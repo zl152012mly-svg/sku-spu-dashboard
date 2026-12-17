@@ -931,6 +931,38 @@ K10=$(count_in "$APP/static/alloc_app.js" "function renderSpecialDiag")
 [ "$K10" -ge 1 ] && ok "特殊需求清单仓库核对诊断已部署" || bad "特殊清单核对缺失"
 echo "  提示: 调拨页新增「调拨看板」页签：改单元格后可点「按看板重算凑车」；特殊指定仓之外/无库存仓显示🔒不可编辑；导出为4个表。"
 
+say "4.47 调拨凑车·线下凑车表导入（2026-12-17）"
+L1=$(count_in "$APP/static/alloc_adapter.js" "function parseOfflineBoardRows")
+L2=$(count_in "$APP/static/alloc_app.js" "function applyOfflineImport")
+L3=$(count_in "$APP/static/alloc_app.js" "function showImportReport")
+L4=$(count_in "$APP/static/alloc_app.js" "function runBoardRecompute")
+L5=$(count_in "$APP/alloc_app/index.html" 'id="btnImportBoard"')
+L6=$(count_in "$APP/alloc_app/index.html" 'id="importBoardFile"')
+L7=$(count_in "$APP/static/alloc_app.js" "parseOfflineBoardRows(rows, model)")
+L8=$(count_in "$APP/alloc_app/index.html" 'id="importReport"')
+[ "$L1" -ge 1 ] && ok "导入解析器 parseOfflineBoardRows 已部署" || bad "导入解析器缺失"
+[ "$L2" -ge 1 ] && [ "$L3" -ge 1 ] && ok "导入入口/报告/自动重算已部署" || bad "导入前端缺失"
+[ "$L4" -ge 1 ] && ok "看板重算支持无结果导入场景" || bad "runBoardRecompute 缺失"
+[ "$L5" -ge 1 ] && [ "$L6" -ge 1 ] && [ "$L8" -ge 1 ] && ok "导入按钮+文件选择+报告区已部署" || bad "导入 UI 缺失"
+[ "$L7" -ge 1 ] && ok "导入→看板草稿→重算链路已接线" || bad "导入链路未接线"
+echo "  提示: 调拨页「导入线下凑车表」：第1列 SKU，之后每两列一组「仓库(编码/名称)+调拨数量」；超库存格保留标红阻断重算。"
+
+say "4.48 调拨凑车·线下凑车表两个入口（入口2只测算账面体积m³，2026-12-17）"
+M1=$(count_in "$APP/static/alloc_adapter.js" "function estimateOfflineBookCars")
+M2=$(count_in "$APP/static/alloc_app.js" "function applyOfflineMeasure")
+M3=$(count_in "$APP/static/alloc_app.js" "function showMeasureReport")
+M4=$(count_in "$APP/static/alloc_app.js" "function exportMeasureXlsx")
+M5=$(count_in "$APP/alloc_app/index.html" 'id="btnMeasureBoard"')
+M6=$(count_in "$APP/alloc_app/index.html" 'id="measureBoardFile"')
+M7=$(count_in "$APP/alloc_app/index.html" 'id="measureReport"')
+M8=$(count_in "$APP/static/alloc_app.js" "A.estimateOfflineBookCars(parsed.draft, model)")
+[ "$M1" -ge 1 ] && ok "账面体积测算纯函数 estimateOfflineBookCars 已部署" || bad "账面体积测算纯函数缺失"
+[ "$M2" -ge 1 ] && [ "$M3" -ge 1 ] && ok "测算入口/报告(不改看板与方案)已部署" || bad "测算前端缺失"
+[ "$M4" -ge 1 ] && ok "测算表导出(汇总/按仓/按车/忽略项)已部署" || bad "测算导出缺失"
+[ "$M5" -ge 1 ] && [ "$M6" -ge 1 ] && [ "$M7" -ge 1 ] && ok "测算按钮+文件选择+报告区已部署" || bad "测算 UI 缺失"
+[ "$M8" -ge 1 ] && ok "导入解析→账面测算链路已接线" || bad "测算链路未接线"
+echo "  提示: 两个入口同一份线下表——「导入线下凑车表」=按当前逻辑替换看板并自动重算；「测算线下账面体积m³」=只按账面体积模拟装车(≤88拆车/≥75达标)，出每仓每车账面体积报告+可导出，不改当前方案。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

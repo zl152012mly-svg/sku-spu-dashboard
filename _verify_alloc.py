@@ -1021,6 +1021,216 @@ except Exception as e:
     ck('K-04', '看板UI(锁定/超额标红/重算)+异常页+特殊核对+导出护栏+4.46', False, 'EXC %s' % e)
 
 # =====================================================================
+# L 系列（2026-12-17）：线下凑车表导入（SKU，仓库1，调拨数量，仓库2，调拨数量…）
+# =====================================================================
+try:
+    # L-01: 解析器核心——表头识别/成对列解析/仓库编码与名称匹配/特殊仓忽略/无库存忽略/未知仓与未知SKU/重复累加/超库存报告按累加后口径/超需求
+    js_l01 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:5},{sku:'S3',demand_qty:8}];"
+        "var stock=["
+        "{sku:'S1',warehouse_code:'KH-LA-JD05',warehouse_name:'LA JD',available_qty:20},"
+        "{sku:'S1',warehouse_code:'KH-HOU-4PX',warehouse_name:'HOU 4PX',available_qty:10},"
+        "{sku:'S2',warehouse_code:'KH-LA-JD05',warehouse_name:'LA JD',available_qty:30},"
+        "{sku:'S2',warehouse_code:'KH-HOU-4PX',warehouse_name:'HOU 4PX',available_qty:50},"
+        "{sku:'S3',warehouse_code:'KH-LA-JD05',warehouse_name:'LA JD',available_qty:12}];"
+        "var sm=A.buildSpecialMap([{sku:'S2',warehouses:['KH-LA-JD05']}]);"
+        "var d2=demand.map(function(d){var ws=sm[d.sku]||[];return Object.assign({},d,{special_warehouses:ws});});"
+        "var model=A.buildBoardModel(d2,[],stock,sm,{S1:{unit_volume_m3:1},S2:{unit_volume_m3:2},S3:{unit_volume_m3:1}});"
+        "var rows=[['SKU','仓库1','调拨数量','仓库2','调拨数量'],"
+        "['S1','KH-LA-JD05',8,'KH-HOU-4PX',5],"
+        "['s2','LA JD',3,'HOU 4PX',9],"
+        "['S1','KH-LA-JD05',18,'XX-BAD',4],"
+        "['NOPE','KH-LA-JD05',3],"
+        "['S3','KH-HOU-4PX',5],"
+        "['合计','','','','']];"
+        "var r=A.parseOfflineBoardRows(rows,model);"
+        "var sum=A.boardSummary(model,r.draft);"
+        "var lines=A.boardToLines(d2,model,r.draft);"
+        "console.log(JSON.stringify({draft:r.draft,rep:r.report,totals:sum.totals,"
+        "lines:lines.map(function(l){return [l.sku,l.warehouse_code,l.final_qty,l.reason_code||''];})}));"
+    )
+    r = run_node(js_l01)
+    d = r['draft']; rep = r['rep']
+    ok = (d.get('S1', {}).get('KH-LA-JD05') == 26 and d.get('S1', {}).get('KH-HOU-4PX') == 5
+          and d.get('S2', {}).get('KH-LA-JD05') == 3 and 'KH-HOU-4PX' not in d.get('S2', {})
+          and rep['dataRows'] == 5 and rep['matchedRows'] == 4 and rep['cells'] == 4
+          and rep['duplicateCells'] == 1 and rep['zeroIgnored'] == 0
+          and rep['unknownSkus'] == ['NOPE'] and rep['unknownWarehouses'] == ['XX-BAD']
+          and len(rep['noStockCells']) == 1 and rep['noStockCells'][0]['sku'] == 'S3'
+          and len(rep['lockedCells']) == 1 and rep['lockedCells'][0]['sku'] == 'S2'
+          and rep['lockedCells'][0]['wh'] == 'KH-HOU-4PX'
+          and len(rep['overStockCells']) == 1 and rep['overStockCells'][0]['sku'] == 'S1'
+          and rep['overStockCells'][0]['wh'] == 'KH-LA-JD05'
+          and rep['overStockCells'][0]['qty'] == 26 and rep['overStockCells'][0]['hard'] == 15
+          and len(rep['overDemandSkus']) == 1 and rep['overDemandSkus'][0]['sku'] == 'S1'
+          and rep['overDemandSkus'][0]['excess'] == 21
+          and r['totals']['overStockCells'] == 1 and r['totals']['lockedCells'] == 0
+          and len(r['lines']) == 5
+          and any(x[0] == 'S1' and x[1] == 'KH-LA-JD05' and x[2] == 26 for x in r['lines'])
+          and any(x[3] == 'manual_short' for x in r['lines']))
+    ck('L-01', '导入解析器:表头/编码名称匹配/特殊仓忽略/超库存/超需求/重复累加', ok,
+       {'draft': d, 'cells': rep['cells'], 'overStock': rep['overStockCells'], 'lines': len(r['lines'])})
+except Exception as e:
+    ck('L-01', '导入解析器:表头/编码名称匹配/特殊仓忽略/超库存/超需求/重复累加', False, 'EXC %s' % e)
+
+try:
+    # L-02: 无表头直读 + 大小写空格容错 + 0数量忽略 + 有数量无仓库记异常 + 零可调拨不超报
+    js_l02 = (
+        "var demand=[{sku:'S1',demand_qty:10}];"
+        "var stock=[{sku:'S1',warehouse_code:'WH-A',warehouse_name:'Alpha DC',available_qty:20},"
+        "{sku:'S1',warehouse_code:'WH-B',warehouse_name:'Beta DC',available_qty:10}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var model=A.buildBoardModel(demand,[],stock,sm,{S1:{unit_volume_m3:1}});"
+        "var rows=[[' S1 ',' wh-a ', ' 8 ','BETA  DC','2','','7'],['S1','WH-B','0']];"
+        "var r=A.parseOfflineBoardRows(rows,model);"
+        "var sum=A.boardSummary(model,r.draft);"
+        "console.log(JSON.stringify({draft:r.draft,rep:r.report,excess:sum.totals.excess,alloc:sum.totals.alloc}));"
+    )
+    r = run_node(js_l02)
+    rep = r['rep']
+    ok = (r['draft'].get('S1', {}).get('WH-A') == 8 and r['draft'].get('S1', {}).get('WH-B') == 2
+          and rep['dataRows'] == 2 and rep['cells'] == 2 and rep['zeroIgnored'] == 1
+          and len(rep['invalidCells']) == 1 and r['alloc'] == 10 and r['excess'] == 0
+          and rep['overStockCells'] == [] and rep['overDemandSkus'] == [])
+    ck('L-02', '导入解析器:无表头/空格大小写容错/零量忽略/异常格', ok,
+       {'draft': r['draft'], 'zeroIgnored': rep['zeroIgnored'], 'invalid': len(rep['invalidCells'])})
+except Exception as e:
+    ck('L-02', '导入解析器:无表头/空格大小写容错/零量忽略/异常格', False, 'EXC %s' % e)
+
+try:
+    # L-03: 前端/模板/部署脚本契约——导入按钮+文件选择+报告+自动重算+超库存阻断+无结果场景+4.47自查
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    ecs = (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8')
+    entry = ('id="btnImportBoard"' in html and 'id="importBoardFile"' in html
+             and 'id="importReport"' in html and 'accept=".xlsx,.xls,.csv"' in html
+             and '导入线下凑车表格式' in html)
+    adp = ('function parseOfflineBoardRows' in ad and 'parseOfflineBoardRows: parseOfflineBoardRows' in ad)
+    flow = all(k in js for k in ('function onImportFileChosen', 'function applyOfflineImport',
+                                 'function showImportReport', 'function revealBoardAfterImport',
+                                 'function clearImportReport', 'function runBoardRecompute',
+                                 'A.parseOfflineBoardRows(rows, model)',
+                                 'runBoardRecompute({ fromImport: true })',
+                                 'function recomputeFromBoard() { runBoardRecompute({ fromImport: false }); }'))
+    nores = ('(res && res.demand) || decorateDemand(specialMap)' in js
+             and 'renderBoard(runtime.result || {})' in js)
+    csv = ('function decodeCsvText' in js and "TextDecoder('gbk')" in js
+           and 'XLSX.read(' in js and 'FileReader' in js)
+    ui = ('.import-report' in html and 'btnImportClose' in js
+          and '导入线下凑车表' in js and '超过可调拨库存' in js)
+    ecs447 = ('4.47' in ecs and 'parseOfflineBoardRows' in ecs and 'btnImportBoard' in ecs
+              and 'importBoardFile' in ecs)
+    ok = entry and adp and flow and nores and csv and ui and ecs447
+    ck('L-03', '导入入口/CSV+XLSX/自动重算/超库存阻断/无结果场景/4.47自查', ok,
+       {'entry': entry, 'adp': adp, 'flow': flow, 'nores': nores, 'csv': csv, 'ui': ui, 'ecs447': ecs447})
+except Exception as e:
+    ck('L-03', '导入入口/CSV+XLSX/自动重算/超库存阻断/无结果场景/4.47自查', False, 'EXC %s' % e)
+
+# =====================================================================
+# M 系列（2026-12-17）：线下凑车表两个入口——入口2「只测算账面体积 m³」
+# =====================================================================
+try:
+    # M-01: 账面体积测算核心——按仓独立装车、≤88拆车、75达标门槛、装载率÷90、仓库按体积降序、件数守恒
+    js_m01 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:10},{sku:'S3',demand_qty:5}];"
+        "var stock=["
+        "{sku:'S1',warehouse_code:'WH-A',warehouse_name:'Alpha',available_qty:20},"
+        "{sku:'S2',warehouse_code:'WH-A',warehouse_name:'Alpha',available_qty:20},"
+        "{sku:'S3',warehouse_code:'WH-B',warehouse_name:'Beta',available_qty:20}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var dims={S1:{unit_volume_m3:10},S2:{unit_volume_m3:5},S3:{unit_volume_m3:4}};"
+        "var model=A.buildBoardModel(demand,[],stock,sm,dims);"
+        "var draft={S1:{'WH-A':8},S2:{'WH-A':4},S3:{'WH-B':3}};"
+        "var est=A.estimateOfflineBookCars(draft,model);"
+        "console.log(JSON.stringify(est));"
+    )
+    r = run_node(js_m01)
+    s = r['summary']
+    whs = r['warehouses']
+    c0 = r['cars'][0] if r['cars'] else {}
+    ok = (s['qty'] == 15 and s['volume'] == 112 and s['truckCount'] == 3
+          and s['reachedTrucks'] == 1 and s['underMinTrucks'] == 2 and s['warehouseCount'] == 2
+          and [w['warehouse_code'] for w in whs] == ['WH-A', 'WH-B']
+          and whs[0]['name'] == 'Alpha' and whs[0]['volume'] == 100 and whs[0]['truckCount'] == 2
+          and whs[1]['volume'] == 12 and whs[1]['truckCount'] == 1
+          and len(r['cars']) == 3
+          and c0['car_no'] == 'WH-A-01' and c0['warehouse_code'] == 'WH-A'
+          and c0['book_vol'] == 85 and c0['load_rate_pct'] == 94.44 and c0['meets_min'] is True
+          and c0['qty'] == 9
+          and [(it['sku'], it['qty']) for it in c0['items']] == [('S1', 8), ('S2', 1)]
+          and r['cars'][1]['book_vol'] == 15 and r['cars'][1]['meets_min'] is False
+          and r['cars'][1]['load_rate_pct'] == 16.67
+          and r['cars'][2]['car_no'] == 'WH-B-01' and r['cars'][2]['book_vol'] == 12
+          and sum(c['qty'] for c in r['cars']) == 15)
+    ck('M-01', '账面体积测算:按仓装车/≤88拆车/75达标/装载率÷90/件数守恒', ok,
+       {'summary': s, 'cars': [(c['car_no'], c['book_vol'], c['meets_min']) for c in r['cars']]})
+except Exception as e:
+    ck('M-01', '账面体积测算:按仓装车/≤88拆车/75达标/装载率÷90/件数守恒', False, 'EXC %s' % e)
+
+try:
+    # M-02: 边界——单件>88方每件单独一车、恰好88整两车、0/未知忽略、空草稿、浮点0.1×880不超88
+    js_m02 = (
+        "var demand=[{sku:'S4',demand_qty:5},{sku:'S5',demand_qty:200},{sku:'S6',demand_qty:900}];"
+        "var stock=["
+        "{sku:'S4',warehouse_code:'WH-C',available_qty:10},"
+        "{sku:'S5',warehouse_code:'WH-D',available_qty:300},"
+        "{sku:'S6',warehouse_code:'WH-E',available_qty:1000}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var dims={S4:{unit_volume_m3:90},S5:{unit_volume_m3:1},S6:{unit_volume_m3:0.1}};"
+        "var model=A.buildBoardModel(demand,[],stock,sm,dims);"
+        "var est=A.estimateOfflineBookCars({S4:{'WH-C':2},S5:{'WH-D':176},S6:{'WH-E':880},'NOPE':{'WH-C':9}},model);"
+        "var empty=A.estimateOfflineBookCars({},model);"
+        "console.log(JSON.stringify({est:est,empty:empty}));"
+    )
+    r = run_node(js_m02)
+    est = r['est']
+    cars = est['cars']
+    c4 = [c for c in cars if c['warehouse_code'] == 'WH-C']
+    c5 = [c for c in cars if c['warehouse_code'] == 'WH-D']
+    c6 = [c for c in cars if c['warehouse_code'] == 'WH-E']
+    ok = (len(c4) == 2 and all(c['book_vol'] == 90 and c['qty'] == 1 and c['meets_min'] for c in c4)
+          and len(c5) == 2 and all(c['book_vol'] == 88 and c['meets_min'] for c in c5)
+          and len(c6) == 1 and c6[0]['book_vol'] == 88 and c6[0]['qty'] == 880
+          and est['summary']['qty'] == (2 + 176 + 880)
+          and all(c['book_vol'] <= 88.01 for c in c5 + c6)
+          and r['empty']['cars'] == [] and r['empty']['summary']['truckCount'] == 0
+          and r['empty']['summary']['volume'] == 0)
+    ck('M-02', '账面测算边界:单件>88单独一车/恰好88/未知SKU忽略/空草稿/浮点', ok,
+       {'WH-C': [c['book_vol'] for c in c4], 'WH-D': [c['book_vol'] for c in c5],
+        'WH-E': [c['book_vol'] for c in c6], 'qty': est['summary']['qty']})
+except Exception as e:
+    ck('M-02', '账面测算边界:单件>88单独一车/恰好88/未知SKU忽略/空草稿/浮点', False, 'EXC %s' % e)
+
+try:
+    # M-03: 前端/模板/部署契约——两个入口按钮+两个文件选择+测算报告区+导出+不改方案+4.48自查
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    ecs = (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8')
+    entry = ('id="btnImportBoard"' in html and 'id="btnMeasureBoard"' in html
+             and 'id="importBoardFile"' in html and 'id="measureBoardFile"' in html
+             and 'id="measureReport"' in html and '测算线下账面体积m³' in html)
+    adp = ('function estimateOfflineBookCars' in ad
+           and 'estimateOfflineBookCars: estimateOfflineBookCars' in ad)
+    flow = all(k in js for k in ('function applyOfflineMeasure', 'function showMeasureReport',
+                                 'function exportMeasureXlsx', 'function clearMeasureReport',
+                                 'function bindMeasureReportEvents', 'function importWarnListHtml',
+                                 "onImportFileChosen(f, 'measure')", "onImportFileChosen(f, 'apply')",
+                                 'A.estimateOfflineBookCars(parsed.draft, model)',
+                                 '线下凑车账面体积测算_'))
+    nochange = ('runtime.measure = {' in js and '不改动当前看板/凑车方案' in js
+                and '未改动当前看板与方案' in js)
+    exp = ('测算汇总' in js and '按仓汇总' in js and '按车明细' in js and '忽略项' in js)
+    ecs448 = ('4.48' in ecs and 'estimateOfflineBookCars' in ecs and 'btnMeasureBoard' in ecs
+              and 'measureBoardFile' in ecs)
+    ok = entry and adp and flow and nochange and exp and ecs448
+    ck('M-03', '两个入口UI/只测算不改方案/导出4表/4.48自查', ok,
+       {'entry': entry, 'adp': adp, 'flow': flow, 'nochange': nochange, 'exp': exp, 'ecs448': ecs448})
+except Exception as e:
+    ck('M-03', '两个入口UI/只测算不改方案/导出4表/4.48自查', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:

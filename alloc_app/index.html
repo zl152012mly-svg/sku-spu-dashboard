@@ -81,6 +81,15 @@
 .board-table td.bc-cell.na{color:#cbd5e1;text-align:center;background:#f8fafc}
 .board-table td.bc-cell.locked{color:#94a3b8;text-align:center;background:#f8fafc}
 .gap-table td.reason-cell{white-space:normal;line-height:1.55;max-width:560px;color:#334155}
+/* 线下凑车表导入报告 */
+.import-report{margin:8px 0;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-size:12px;color:#1e3a8a}
+.import-report .ir-hd{display:flex;gap:8px;align-items:center}
+.import-report .ir-line{margin:6px 0;color:#334155}
+.import-report .ir-list{margin:4px 0 4px 18px;line-height:1.7}
+.import-report .ir-note{margin-top:6px;color:#334155}
+.import-report details.measure-cars{margin:8px 0}
+.import-report details.measure-cars>summary{cursor:pointer;font-weight:600;color:#1e3a8a}
+.import-report td.good{color:#16a34a}.import-report td.warn-t{color:#d97706}
 @media(max-width:720px){.canon{margin-left:0}.car-meta,.verify{margin-left:0}.special-table .col-sku,.special-table .col-wh,.special-table .col-act{width:auto}}
 </style>
 </head>
@@ -125,9 +134,17 @@
       <button class="btn lg-btn" id="btnCalc" disabled>开始凑车计算</button>
       <button class="btn ghost" id="btnRefresh" title="重新上传数据源后点此拉取最新数据，无需刷新整页">刷新数据源</button>
       <button class="btn ghost lg-btn" id="btnExport" disabled>导出最终调拨需求</button>
+      <button class="btn ghost" id="btnImportBoard" title="入口1·按当前逻辑：导入线下凑车表（第1列 SKU，之后每两列一组「仓库（编码或名称）+ 调拨数量」；支持 .xlsx/.xls/.csv），写入看板并自动按导入数量重算凑车">导入线下凑车表</button>
+      <button class="btn ghost" id="btnMeasureBoard" title="入口2·只测算账面体积：导入同一份线下凑车表，按仓按账面体积模拟装车（每车≤88m³拆车、≥75m³达标），出每车账面体积m³报告并可导出；不改动当前看板/凑车方案">测算线下账面体积m³</button>
       <button class="btn ghost" id="btnReset">清空数据（含记忆）</button>
+      <input type="file" id="importBoardFile" accept=".xlsx,.xls,.csv" hidden>
+      <input type="file" id="measureBoardFile" accept=".xlsx,.xls,.csv" hidden>
     </div>
     <div class="sub" id="refreshHint" style="margin-top:-6px">重新上传「需调拨需求/库存/尺寸/转单」后，点「刷新数据源」即可用最新数据重算（不会清空本地人工调整与参数）。</div>
+    <div class="sub" id="importHint" style="margin-top:2px">导入线下凑车表格式：第 1 列 <b>SKU</b>，之后每两列一组 <b>「仓库（编码或名称） + 调拨数量」</b>，可连续多组（如 <code>SKU，KH-LA-JD05，10，KH-HOU-4PX，5…</code>）；表头行可有可无；支持 .xlsx / .xls / .csv。两个入口用同一份表：<br>
+      ① <b>导入线下凑车表</b>（按当前逻辑）= <strong>替换整个看板草稿</strong>并自动按导入数量重算凑车（超库存格保留并标红、阻断重算，需修正后再点「按看板重算凑车」）；<br>
+      ② <b>测算线下账面体积m³</b>（只测算）= 只按账面体积模拟装车（按仓独立、每车 ≤88 m³ 整件拆下一车、≥75 m³ 达标），出每仓/每车账面体积与装载率报告、可导出 xlsx，<strong>不改动当前看板与凑车方案</strong>。</div>
+    <div id="measureReport" class="import-report" hidden></div>
     <div class="prog-box" id="progBox">
       <div class="pg-bar"><div id="pgBar"></div></div>
       <span id="pgText" class="sub">就绪</span>
@@ -165,6 +182,7 @@
     </div>
 
     <div id="pane-board">
+      <div id="importReport" class="import-report" hidden></div>
       <div id="boardHost"></div>
     </div>
     <div id="pane-cars" hidden>
