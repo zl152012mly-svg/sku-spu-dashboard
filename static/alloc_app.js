@@ -28,7 +28,7 @@
   // ---------- 本地状态 ----------
   function defaultState() {
     return {
-      params: { truck_preset: '53尺干柜', inner_length_in: 630, inner_width_in: 102, inner_height_in: 110, payload_limit_lb: 42000 },
+      params: { truck_preset: '53尺干柜', inner_length_in: 630, inner_width_in: 102, inner_height_in: 110, payload_limit_lb: 42000, prefer_fill_truck: true },
       manual: {},       // sku -> { final_qty, irregular_short_in, irregular_long_in }
       decisions: {},    // truck_no -> { anomalyConfirmed, anomalyNote, exitChoice, exitNote }
       bootstrapAt: null
@@ -199,12 +199,41 @@
       });
   }
 
+  // 2026-12-17: 数据源卡片 → 系统设置里的真实 source id（用于定位高亮）
+  var SRC_ID = { demand: 'alloc_demand', stock: 'inventory', dims: 'sku_dims' };
+  // 「去上传」：不整页跳出工作台；通知父框架切到系统设置(dm)并携带要定位的卡片 id。
+  // 独立访问（无父框架，如直接开 /alloc/）时回退到独立系统设置页（不带 embed=1，避免藏侧栏）。
+  function gotoSource(key) {
+    var sid = SRC_ID[key] || '';
+    var inFrame = !!(window.parent && window.parent !== window);
+    var acked = false;
+    if (inFrame) {
+      try {
+        window.parent.postMessage({ type: 'na-console-nav', view: 'dm', focusSource: sid }, '*');
+        var onAck = function (ev) {
+          if (ev.data && ev.data.type === 'na-console-nav-ack' && ev.data.view === 'dm') {
+            acked = true;
+            window.removeEventListener('message', onAck);
+          }
+        };
+        window.addEventListener('message', onAck);
+        setTimeout(function () {
+          if (!acked) { window.removeEventListener('message', onAck); location.href = '/na/?view=dm&focus=' + encodeURIComponent(sid); }
+        }, 2000);   // 旧版外壳兜底
+      } catch (e) {
+        location.href = '/na/?view=dm&focus=' + encodeURIComponent(sid);
+      }
+    } else {
+      location.href = '/na/?view=dm&focus=' + encodeURIComponent(sid);
+    }
+  }
+
   function renderSources(b) {
     var data = (b && b.data) || b || {};
     var defs = [
-      { k: 'demand', label: '需调拨需求', names: ['demand', 'alloc_demand', 'demand_rows'], jump: '/na/?view=dm&embed=1' + qv },
-      { k: 'stock', label: '海外仓库存', names: ['stock', 'alloc_stock', 'stock_rows'], jump: '/na/?view=dm&embed=1' + qv },
-      { k: 'dims', label: '产品尺寸', names: ['dims', 'dimensions', 'alloc_dims', 'dims_rows'], jump: '/na/?view=dm&embed=1' + qv }
+      { k: 'demand', label: '需调拨需求', names: ['demand', 'alloc_demand', 'demand_rows'] },
+      { k: 'stock', label: '海外仓库存', names: ['stock', 'alloc_stock', 'stock_rows'] },
+      { k: 'dims', label: '产品尺寸', names: ['dims', 'dimensions', 'alloc_dims', 'dims_rows'] }
     ];
     var html = '';
     defs.forEach(function (d) {
@@ -215,7 +244,7 @@
         : ('未就绪/0 行' + zeroHint);
       html += '<div class="src ' + (s.ready ? 'ok' : 'missing') + '"><span class="src-ico">' + (s.ready ? '✔' : '✘') + '</span>' +
         '<div><b>' + d.label + '</b><div class="sub">' + detail + '</div></div>' +
-        (s.ready ? '' : '<a class="link" href="' + d.jump + '" target="_top">去上传</a>') + '</div>';
+        (s.ready ? '' : '<a class="link" href="javascript:;" onclick="gotoSource(\'' + d.k + '\')">去上传</a>') + '</div>';
     });
     $('#allocSources').innerHTML = html;
   }
@@ -335,10 +364,18 @@
         onParamChange();
       });
     });
+    var pf = $('#preferFill');
+    if (pf) {
+      pf.checked = state.params.prefer_fill_truck !== false;
+      pf.addEventListener('change', function () {
+        state.params.prefer_fill_truck = !!pf.checked;
+        onParamChange();
+      });
+    }
   }
   function onParamChange() {
     saveState();
-    emit('transfer_param_change', { preset: state.params.truck_preset, L: state.params.inner_length_in, W: state.params.inner_width_in, H: state.params.inner_height_in });
+    emit('transfer_param_change', { preset: state.params.truck_preset, L: state.params.inner_length_in, W: state.params.inner_width_in, H: state.params.inner_height_in, preferFill: state.params.prefer_fill_truck !== false });
     $('#presetLabel').textContent = state.params.truck_preset === '自定义' ? '自定义（内尺寸仅用于 3D 越界校验）' : (state.params.truck_preset + ' · 内尺寸仅用于 3D 越界校验');
   }
   function truckOpt() {
@@ -377,7 +414,8 @@
     runtime.computing = true; $('#btnCalc').disabled = true;
     var specialMap = runtime.specialMap || A.buildSpecialMap((runtime.special && runtime.special.items) || []);
     emit('transfer_calc_click', { demand: runtime.demand.length, stock: runtime.stock.length,
-      dims: runtime.dims.length, special_sku: Object.keys(specialMap).length });
+      dims: runtime.dims.length, special_sku: Object.keys(specialMap).length,
+      preferFill: state.params.prefer_fill_truck !== false });
     var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
 
     Promise.resolve().then(function () {
@@ -389,12 +427,13 @@
       var val = A.validateData(demand, runtime.stock, runtime.dims);
       if (!val.valid) { runtime.validationErrors = val.errors; throw new Error('VALIDATION'); }
 
-      setProgress('正在按安全库存选仓…', 28);
+      setProgress('正在按凑车优先选仓…', 28);
       var stockBySku = A.buildStockBySku(runtime.stock);
-      var lines = A.selectWarehouse(demand, stockBySku, specialMap);
+      var dimBySku = A.buildDimBySku(runtime.dims);
+      var preferFill = state.params.prefer_fill_truck !== false;
+      var lines = A.selectWarehouse(demand, stockBySku, specialMap, dimBySku, { preferFill: preferFill });
 
       setProgress('正在按转单组归并…', 44);
-      var dimBySku = A.buildDimBySku(runtime.dims);
       var idx = A.buildTransferIndex(runtime.transferGroups);
       var byWh = A.mergeForTruck(lines, idx, dimBySku);
 
@@ -599,6 +638,7 @@
       ['实装硬上限', c.MAX_PACK_M3 + ' m³', '超出拆车不砍单'],
       ['起运门槛', c.MIN_BOOK_M3 + ' m³', '按账面体积判定'],
       ['安全库存', '硬底 ' + c.SAFETY_HARD + ' / 软目标 ' + c.SAFETY_SOFT, '逐仓独立'],
+      ['优先凑满选仓', p.prefer_fill_truck !== false ? '开启' : '关闭', '需求按体积降序，优先并入接近/达到75方的仓'],
       ['载重硬上限', c.PAYLOAD_LB + ' lb', '团队默认'],
       ['转单表版本', esc((runtime.bootstrap && runtime.bootstrap.transfer_version) || '—'), '分组键(转单组,目的仓)'],
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
@@ -818,6 +858,7 @@
       ['实装硬上限', c.MAX_PACK_M3 + ' m³', '超出拆车不砍单'],
       ['起运门槛', c.MIN_BOOK_M3 + ' m³', '按账面体积判定'],
       ['安全库存硬底', c.SAFETY_HARD, '不可动用'], ['安全库存软目标', c.SAFETY_SOFT, '优先保留'],
+      ['优先凑满选仓', p.prefer_fill_truck !== false ? '开启' : '关闭', '需求按体积降序，优先并入接近/达到75方的仓'],
       ['载重硬上限', c.PAYLOAD_LB + ' lb', '团队默认'],
       ['转单表版本', (runtime.bootstrap && runtime.bootstrap.transfer_version) || '—', ''],
       ['是否已尝试同仓并车', '是', '尾车不足先同仓合并/重排'],
@@ -836,7 +877,8 @@
         inner: res.params.inner_length_in + '/' + res.params.inner_width_in + '/' + res.params.inner_height_in,
         nominal_m3: A.ALLOC_CONST.NOMINAL_M3, max_pack_m3: A.ALLOC_CONST.MAX_PACK_M3,
         min_book_m3: A.ALLOC_CONST.MIN_BOOK_M3, safety_min: A.ALLOC_CONST.SAFETY_HARD,
-        safety_target: A.ALLOC_CONST.SAFETY_SOFT, transfer_version: (runtime.bootstrap && runtime.bootstrap.transfer_version) || '',
+        safety_target: A.ALLOC_CONST.SAFETY_SOFT, prefer_fill_truck: res.params.prefer_fill_truck !== false,
+        transfer_version: (runtime.bootstrap && runtime.bootstrap.transfer_version) || '',
         calc_at: res.calc_at
       },
       payload: { cars: res.cars.length, gaps: res.gaps.stockGap.length, unplaced: res.gaps.unplaced.length, summary: res.summary }
@@ -853,6 +895,8 @@
     if (field === 'final_qty' && !(n(value) >= 0)) { toast('数量非法，已忽略', 'warn'); return false; }
     m[field] = value; saveState(); return true;
   };
+  // 2026-12-17: 数据源卡片「去上传」内联 onclick 调用（IIFE 内函数需显式暴露）
+  window.gotoSource = gotoSource;
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

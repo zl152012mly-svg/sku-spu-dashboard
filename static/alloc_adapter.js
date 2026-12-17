@@ -166,70 +166,144 @@
     return { raw: raw, keys: keys };
   }
 
-  // ---------- F-04: 选仓（团队默认：单 SKU 优先可用量最充足仓整单满足，不足按可用量降序拆仓，同量仓码升序）----------
+  // ---------- F-04: 选仓 ----------
+  // 2026-12-17 新增「优先凑满选仓」(opts.preferFill，页面开关默认开)：
+  //   目标 = 让尽可能多的调拨需求能从海外仓发走 → 最大化账面≥75方的车数、减少凑不满的车。
+  //   做法 = 需求按体积降序处理(大件先当锚点)；每个 SKU 在候选仓里按「对凑车的边际贡献」打分，
+  //          优先补满已有但不足75方的车 > 空仓直接成整车 > 新开不足车；同档优先用最小体积补满、
+  //          其余按可用量/仓码升序。whLoad 累计的是实际出货SKU(stock_sku)的账面体积，与后续 bookVol 同口径。
+  //   特殊需求指定仓仍是硬约束：只在允许仓内打分，不足只记缺口、绝不换仓。
+  //   opts.preferFill=false 时完整保留旧逻辑(可用量降序/同量仓码升序)，便于 A/B 对比验收。
   // stockBySku: { sku: [{warehouse_code, warehouse_name, available_qty, ...}] }
-  // specialMap: { sku: [允许仓...] }（特殊需求；指定仓不足只记缺口，不换仓）
+  // dimBySku:   { sku: {unit_volume_m3, ...} }（仅 preferFill 使用）
   // 返回 [{sku, warehouse_code, ..., demand_qty, final_qty, ...allocated字段}] 逐仓独立
-  function selectWarehouse(demandRows, stockBySku, specialMap) {
+  function unitVolOf(sku, dimBySku, fallbackSku) {
+    var d = (dimBySku && dimBySku[String(sku || '')]) ||
+            (dimBySku && dimBySku[String(fallbackSku || '')]) || {};
+    var v = num(d.unit_volume_m3);
+    if (v > 0) return v;
+    var h = num(d.h !== undefined ? d.h : d.pkg_height_in);
+    var w = num(d.w !== undefined ? d.w : d.pkg_width_in);
+    var l = num(d.d !== undefined ? d.d : d.pkg_length_in);
+    if (h > 0 && w > 0 && l > 0) return Math.round((h * w * l) / 61023.7441 * 10000) / 10000;
+    return 0;
+  }
+  function demandVolume(d, dimBySku) {
+    return Math.max(0, num(d && d.demand_qty)) * unitVolOf((d && d.sku) || '', dimBySku);
+  }
+  // 打分：越高越优先。数值分档保证「补满不足车」永远压过「空仓开新车」。
+  function fillScore(cur, vol) {
+    var MIN = ALLOC_CONST.MIN_BOOK_M3, EPS = ALLOC_CONST.EPS;
+    cur = num(cur); vol = num(vol);
+    if (!(vol > 0)) return -1e9;
+    if (cur > EPS && cur + EPS < MIN) {
+      // 该仓已有不满的车：能补满则优先，且优先用最小体积补满(把大件留给能独立成整车的仓)
+      return (cur + vol + EPS >= MIN) ? (1e6 - vol) : (5e5 + cur + vol);
+    }
+    if (cur <= EPS) return (vol + EPS >= MIN) ? (4e5 + vol) : (1e5 + vol); // 空仓：本身够75方才算整车
+    return vol;   // 该仓已达标：再加会开新不足车，排最末
+  }
+  function selectWarehouse(demandRows, stockBySku, specialMap, dimBySku, opts) {
+    var preferFill = !!(opts && opts.preferFill);
+    var whLoad = {};   // 仓 -> 本轮已累计账面体积（凑车优先模式）
+    var rows = (demandRows || []).slice();
+    if (preferFill) {
+      rows.sort(function (a, b) {
+        return (demandVolume(b, dimBySku) - demandVolume(a, dimBySku)) ||
+               String((a && a.sku) || '').localeCompare(String((b && b.sku) || ''));
+      });
+    }
     var lines = [];
-    (demandRows || []).forEach(function (d) {
+
+    function makeLine(o, a, d, dq, allow) {
+      return Object.assign({}, d, {
+        sku: String(d.sku || ''),
+        // 显式记录「本次实际命中的库存行 SKU」=体积取数来源（转单组各行各取各的）。
+        stock_sku: String(o.sku || d.sku || ''),
+        warehouse_code: o.warehouse_code,
+        warehouse_name: o.warehouse_name || '',
+        available_qty: num(o.available_qty),
+        snapshot_date: o.snapshot_date || '',
+        demand_qty: dq,
+        final_qty: a.allocated,
+        allocatable_qty: a.hardAvail,
+        allocatable_soft: a.softAvail,
+        leftover: a.leftover,
+        gapQty: a.gapQty,
+        usedSafetyBuffer: a.usedSafetyBuffer,
+        safetyStockUsed: a.safetyStockUsed,
+        status: a.allocated > 0 ? '待凑车' : '未装车',
+        special_restricted: !!allow,
+        special_warehouses: allow ? allow.raw : []
+      });
+    }
+    function makeGap(d, sku, dq, allow, reason, gapQty) {
+      return Object.assign({}, d, {
+        sku: sku, warehouse_code: '', warehouse_name: '', available_qty: 0,
+        demand_qty: dq, final_qty: 0, gapQty: (gapQty === undefined ? dq : gapQty),
+        usedSafetyBuffer: false, safetyStockUsed: '否', status: '未装车', reason: reason,
+        special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
+      });
+    }
+
+    rows.forEach(function (d) {
       var sku = String(d.sku || '');
       var dq = Math.max(0, Math.floor(num(d.demand_qty)));
       var allow = allowedWarehouses(d, specialMap);
-      var offers = (stockBySku[sku] || []).slice().sort(function (a, b) {
-        var ha = Math.max(num(a.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
-        var hb = Math.max(num(b.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
-        return (hb - ha) || String(a.warehouse_code).localeCompare(String(b.warehouse_code));
+      // 指定仓过滤：只在允许仓内选；绝不回退到其它仓。
+      var offers = (stockBySku[sku] || []).slice().filter(function (o) {
+        return !allow || !!allow.keys[whKey(o.warehouse_code)];
       });
-      // 指定仓过滤放在排序之后：只在允许仓内按可用量降序；绝不回退到其它仓。
-      if (allow) offers = offers.filter(function (o) { return !!allow.keys[whKey(o.warehouse_code)]; });
-      var remaining = dq;
-      if (!offers.length) { // 完全无货 / 指定仓无货：0 分配行，进缺口
-        lines.push(Object.assign({}, d, {
-          sku: sku, warehouse_code: '', warehouse_name: '', available_qty: 0,
-          demand_qty: dq, final_qty: 0, gapQty: dq, usedSafetyBuffer: false,
-          safetyStockUsed: '否', status: '未装车',
-          reason: allow ? '特殊需求指定仓无库存' : '无库存记录',
-          special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
-        }));
+      if (!offers.length) { // 完全无货 / 指定仓无货
+        lines.push(makeGap(d, sku, dq, allow, allow ? '特殊需求指定仓无库存' : '无库存记录'));
         return;
       }
-      offers.forEach(function (o) {
-        if (remaining <= 0) return;
-        var a = allocateWithSafety(o.available_qty, remaining);
-        var line = Object.assign({}, d, {
-          sku: sku,
-          // 2026-12-17: 显式记录「本次实际命中的库存行 SKU」=体积取数来源。
-          // 转单组多个 SKU 各自命中各自的库存行，体积必须各取各的（不取主SKU、不串用同组）。
-          stock_sku: String(o.sku || sku),
-          warehouse_code: o.warehouse_code,
-          warehouse_name: o.warehouse_name || '',
-          available_qty: num(o.available_qty),
-          snapshot_date: o.snapshot_date || '',
-          demand_qty: dq,
-          final_qty: a.allocated,
-          allocatable_qty: a.hardAvail,
-          allocatable_soft: a.softAvail,
-          leftover: a.leftover,
-          gapQty: a.gapQty,
-          usedSafetyBuffer: a.usedSafetyBuffer,
-          safetyStockUsed: a.safetyStockUsed,
-          status: a.allocated > 0 ? '待凑车' : '未装车',
-          special_restricted: !!allow,
-          special_warehouses: allow ? allow.raw : []
+      var remaining = dq;
+
+      if (!preferFill) {
+        // ---- 开关关闭：原逻辑（可用量降序，不足按序拆仓，同量仓码升序）----
+        offers.sort(function (a, b) {
+          var ha = Math.max(num(a.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
+          var hb = Math.max(num(b.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
+          return (hb - ha) || String(a.warehouse_code).localeCompare(String(b.warehouse_code));
         });
-        lines.push(line);
-        remaining = Math.max(0, remaining - a.allocated);
-      });
+        offers.forEach(function (o) {
+          if (remaining <= 0) return;
+          var a = allocateWithSafety(o.available_qty, remaining);
+          lines.push(makeLine(o, a, d, dq, allow));
+          remaining = Math.max(0, remaining - a.allocated);
+        });
+      } else {
+        // ---- 开关开启：凑车优先，每次挑对凑车边际贡献最大的仓 ----
+        var used = {}, guard = 0;
+        while (remaining > 0 && guard++ <= offers.length) {
+          var best = null, bestScore = -Infinity;
+          offers.forEach(function (o, i) {
+            if (used[i]) return;
+            var a = allocateWithSafety(o.available_qty, remaining);
+            if (!(a.allocated > 0)) return;
+            var wh = o.warehouse_code;
+            var vol = a.allocated * unitVolOf(String(o.sku || sku), dimBySku, sku);
+            var score = fillScore(num(whLoad[wh]), vol);
+            var avail = Math.max(num(o.available_qty) - ALLOC_CONST.SAFETY_HARD, 0);
+            var bAvail = best ? best.avail : -1;
+            if (score > bestScore + 1e-9 ||
+                (Math.abs(score - bestScore) <= 1e-9 &&
+                  (avail > bAvail || (avail === bAvail && best && String(wh).localeCompare(String(best.wh)) < 0)))) {
+              best = { i: i, o: o, a: a, wh: wh, vol: vol, avail: avail };
+              bestScore = score;
+            }
+          });
+          if (!best) break;
+          used[best.i] = true;
+          lines.push(makeLine(best.o, best.a, d, dq, allow));
+          whLoad[best.wh] = num(whLoad[best.wh]) + best.vol;
+          remaining = Math.max(0, remaining - best.a.allocated);
+        }
+      }
       if (remaining > 0) { // 仍未满足的缺口（允许仓都用尽后；特殊需求不换仓）
-        lines.push(Object.assign({}, d, {
-          sku: sku, warehouse_code: '', available_qty: 0,
-          demand_qty: dq, final_qty: 0, gapQty: remaining,
-          usedSafetyBuffer: false, safetyStockUsed: '否',
-          status: '未装车',
-          reason: allow ? '特殊需求指定仓可分配不足（不换仓）' : '全仓可分配不足',
-          special_restricted: !!allow, special_warehouses: allow ? allow.raw : []
-        }));
+        lines.push(makeGap(d, sku, dq, allow,
+          allow ? '特殊需求指定仓可分配不足（不换仓）' : '全仓可分配不足', remaining));
       }
     });
     return lines;
@@ -689,6 +763,7 @@
     bookVol: bookVol, bookVolOf: bookVolOf, isBookReachable: isBookReachable, loadRatePct: loadRatePct,
     judge3D: judge3D, judgeAnomaly: judgeAnomaly, anomalyText: anomalyText, labelForCar: labelForCar,
     allocateWithSafety: allocateWithSafety, selectWarehouse: selectWarehouse,
+    fillScore: fillScore, unitVolOf: unitVolOf, demandVolume: demandVolume,
     buildTransferIndex: buildTransferIndex, groupKey: groupKey, mergeForTruck: mergeForTruck,
     toEngineRows: toEngineRows, splitOverTruck: splitOverTruck, tailCarMerge: tailCarMerge,
     collectGaps: collectGaps, summary: summary, validateData: validateData,

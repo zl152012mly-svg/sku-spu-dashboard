@@ -49,7 +49,7 @@
     </div>
     <div class="nav-menu" id="navMenu">
       {% if is_admin %}
-      <div class="nav-item active" data-view="clean" data-src="/?embed=1&v={{ ASSET_VER }}" onclick="go(this)">
+      <div class="nav-item active" data-view="clean" data-src="/clean?embed=1&v={{ ASSET_VER }}" onclick="go(this)">
         <span class="ico">🧹</span><span>SKU&SPU数据清洗</span>
       </div>
       {% endif %}
@@ -77,7 +77,7 @@
     </div>
   </div>
   <div class="content" id="frameHost">
-    <iframe id="frame" class="mod-frame active" data-initial-view="{% if is_admin %}clean{% else %}xp{% endif %}" src="{% if is_admin %}/?embed=1&v={{ ASSET_VER }}{% else %}/na/?view=xp&embed=1&v={{ ASSET_VER }}{% endif %}"></iframe>
+    <iframe id="frame" class="mod-frame active" data-initial-view="{% if is_admin %}clean{% else %}xp{% endif %}" src="{% if is_admin %}/clean?embed=1&v={{ ASSET_VER }}{% else %}/na/?view=xp&embed=1&v={{ ASSET_VER }}{% endif %}"></iframe>
     <div class="loading" id="loading" hidden>
       <div class="spinner"></div>
       <div>首次打开 <b id="loadingName">模块</b></div>
@@ -139,7 +139,7 @@ function showFrame(f, view){
     try { f.contentWindow.dispatchEvent(new f.contentWindow.Event('resize')); } catch (err) {}
   }, 60);
 }
-function navigate(el){
+function navigate(el, focusSource){
   var src = el.getAttribute('data-src');
   if (!src) return;
   if (pendingSrc === src) return;    // 重复点击防抖
@@ -151,6 +151,8 @@ function navigate(el){
   if (f && f.getAttribute('data-src') === src) {
     showFrame(f, view);   // 已打开过：只切显示，不重载、不重复取数、不弹加载态
     loadEnd();
+    // 2026-12-17: 携带 focusSource 时通知子页高亮/滚动到指定数据源卡片
+    if (focusSource) notifyFocus(f, focusSource);
     return;
   }
   if (!f) {
@@ -158,7 +160,11 @@ function navigate(el){
     f.className = 'mod-frame';
     f.setAttribute('data-view', view);
     f.setAttribute('title', (el.textContent || '').trim());
-    f.addEventListener('load', function(){ if (activeView === view) loadEnd(); });
+    f._pendingFocus = focusSource || '';   // 首次打开：load 后消费
+    f.addEventListener('load', function(){
+      if (activeView === view) loadEnd();
+      if (f._pendingFocus) { notifyFocus(f, f._pendingFocus); f._pendingFocus = ''; }
+    });
     host.insertBefore(f, loading);
     frameMap[view] = f;
   }
@@ -166,6 +172,20 @@ function navigate(el){
   showFrame(f, view);
   loadStart((el.textContent || '').trim());
   f.src = src;
+}
+// 2026-12-17: 通知子页（系统设置）高亮并滚动到指定数据源卡片。
+// 子页卡片由 renderCards 异步渲染，故重试几次直到拿到 DOM。
+function notifyFocus(f, sourceId){
+  var tries = 0;
+  var push = function(){
+    try { f.contentWindow.postMessage({ type: 'na-focus-source', sourceId: sourceId }, '*'); }
+    catch (err) {}
+  };
+  var timer = setInterval(function(){
+    push();
+    if (++tries >= 6) clearInterval(timer);   // 约 3 秒，覆盖 renderCards 异步完成
+  }, 500);
+  push();
 }
 function go(el){ navigate(el); }
 function retryLoad(){
@@ -194,7 +214,7 @@ window.addEventListener('message', function(e){
     });
     try { e.source.postMessage({ type: 'na-console-nav-ack', view: d.view }, '*'); } catch (err) {}
     if (target) {
-      navigate(target);
+      navigate(target, d.focusSource || '');   // 2026-12-17: 携带要定位的数据源 id
     } else {   // 运营身份没有该管理项：至少清掉错误高亮
       document.querySelectorAll('.nav-item').forEach(function(n){ n.classList.remove('active'); });
     }

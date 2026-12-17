@@ -57,7 +57,7 @@ function doLogin(){
     .then(function(r){ if (!r.ok) throw new Error('bad'); return r.json(); })
     .then(function(d){
       if (!d.ok) throw new Error(d.msg || '口令错误');
-      location.href = '/console';   // 登录成功统一进工作台（身份显示在侧边栏底部）
+      location.href = '/';   // 登录成功统一进工作台根路径 /（2026-12-17 入口收敛，身份显示在侧边栏底部）
     })
     .catch(function(e){
       btn.disabled = false; btn.textContent = '登 录';

@@ -1439,13 +1439,42 @@ function goReportFrom(triggerView) {
         switchView(view);
     }
 }
-// 父框架跳来的 xp iframe 若保活复用，收到消息后按最新报告重取一次
+// 2026-12-17: 高亮并滚动到指定数据源卡片（凑车页「去上传」定位用）
+function focusSourceCard(sourceId) {
+    if (!sourceId) return;
+    const grid = document.getElementById('sourceGrid');
+    if (!grid || typeof sources === 'undefined') return;
+    // 确保卡片已渲染（首次进系统设置时 renderCards 异步）
+    let area = document.getElementById('upload-' + sourceId);
+    if (!area && typeof renderCards === 'function') { renderCards(); area = document.getElementById('upload-' + sourceId); }
+    if (!area) return;
+    const card = area.closest('.card') || area;
+    document.querySelectorAll('#sourceGrid .card').forEach(c => { c.style.outline = ''; c.style.boxShadow = ''; });
+    card.style.outline = '3px solid #2563eb';
+    card.style.boxShadow = '0 0 0 4px rgba(37,99,235,.18)';
+    try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { card.scrollIntoView(); }
+    setTimeout(function(){ card.style.outline = ''; card.style.boxShadow = ''; }, 4000);
+}
+// 父框架跳来的导航消息：按最新报告重取 / 定位到指定数据源卡片
 window.addEventListener('message', function(ev){
     if (ev.data && ev.data.type === 'na-reload-report') {
         dataLoaded = false; ncDataLoaded = false;
         if (currentViewGlobal === 'new-arrival') loadReport();
     }
+    if (ev.data && ev.data.type === 'na-focus-source') {
+        // 切到系统设置的数据源管理 tab（switchView 内部会 switchDmTab(1) 并按需 renderCards）
+        if (currentViewGlobal !== 'upload') switchView('upload');
+        else if (typeof switchDmTab === 'function') switchDmTab(1);
+        setTimeout(function(){ focusSourceCard(ev.data.sourceId); }, 260);
+    }
 });
+// 独立访问 /na/?view=dm&focus=<sid> 时（无父框架兜底）也定位卡片
+(function focusFromUrl(){
+    try {
+        const fp = new URLSearchParams(location.search).get('focus');
+        if (fp) setTimeout(function(){ focusSourceCard(fp); }, 400);
+    } catch (e) {}
+})();
 // 按当前数据源重算: 复用 runProcess (处理完成回调里会按 currentViewGlobal 刷新本页)
 function recalcFromSources() { runProcess(); }
 // ========== 报告渲染 ==========

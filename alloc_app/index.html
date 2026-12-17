@@ -83,8 +83,15 @@
       <label>内长(in)<input id="pL" type="number" min="1"></label>
       <label>内宽(in)<input id="pW" type="number" min="1"></label>
       <label>内高(in)<input id="pH" type="number" min="1"></label>
+      <label style="min-width:200px">
+        <span>凑车策略</span>
+        <span style="display:flex;align-items:center;gap:6px;font-size:13px;color:#0f172a">
+          <input id="preferFill" type="checkbox" checked style="min-width:auto;padding:0"> 优先凑满选仓
+        </span>
+      </label>
       <div class="canon" id="presetLabel">内尺寸仅用于 3D 越界校验</div>
     </div>
+    <div class="sub" style="margin:6px 0 0">「优先凑满选仓」开启时：需求按体积从大到小处理，优先并入已接近或达到 75 方的仓，让更多车能发走；关闭时按可用库存量最大的仓发货（旧逻辑，便于 A/B 对比）。</div>
     <div class="canon" style="margin:6px 0 0">
       <span class="pill" style="background:#e0f2fe;color:#075985">标称 90 m³（装载率分母）</span>
       <span class="pill" style="background:#fef9c3;color:#854d0e">实装上限 88 m³（硬上限）</span>

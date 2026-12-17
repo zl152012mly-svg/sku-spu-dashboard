@@ -115,8 +115,10 @@ else
 fi
 C=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/na/)
 echo "  /na/ 未登录返回码 = $C  （302=正常跳转到登录；404=文件缺失；000/502=服务没起来）"
-K=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/console)
-echo "  /console 未登录返回码 = $K  （302=正常跳转到登录；404=console_index.html 漏传；000/502=服务没起来）"
+K=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/)
+echo "  / 未登录返回码 = $K  （302=正常跳转到登录；2026-12-17 入口收敛后工作台挂在根路径）"
+K2=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/console)
+echo "  /console 返回码 = $K2  （404=旧入口已按预期关闭；302/200=入口收敛未生效）"
 sudo systemctl status sku-spu.service --no-pager | head -3
 
 say "4.5 DDL 到期提醒 · 可视化配置 / 工作日分Tab 部署自查（2026-11-04 第二版）"
@@ -154,7 +156,7 @@ S5=$(count_in "$APP/templates/na_index.html" "v=c2")
 [ "$S5" -eq 0 ] && ok "na_index.html 不再残留 v=c2 旧硬编码" || warn "na_index.html 仍有 $S5 处 v=c2，跳系统设置可能看到旧页"
 S6=$(count_in "$APP/redline_app/index.html" "本地模式：数据仅保存在当前浏览器")
 [ "$S6" -eq 0 ] && ok "红线价旧 SaaS 文案已清理" || warn "红线价页面仍有 $S6 处旧 SaaS 文案"
-echo "  提示：/console 外壳已设 no-store；模块页版本号由 app.py 自动计算，改前端后无需再手升 6 处 v=cN。"
+echo "  提示：工作台外壳(根路径 /)已设 no-store；模块页版本号由 app.py 自动计算，改前端后无需再手升 6 处 v=cN。"
 
 say "4.7 阶段0补修自查（2026-11-09 · 卡死出口 / 视觉残留 / 顶部Tab / iframe保活）"
 T1=$(count_in "$APP/static/app.js" "function fetchWithTimeout")
@@ -878,6 +880,34 @@ if [ -f "$APP/alloc_routes.py" ] && [ -f "$APP/app.py" ] \
 else
   bad "4.43 自查跳过：alloc 后端文件或 app.py/console_index.html/na_routes.py 缺失"
 fi
+
+say "4.44 入口收敛到根路径 / + 凑车去上传定位（2026-12-17）"
+H1=$(count_in "$APP/app.py" "@app.route('/')")
+H2=$(count_in "$APP/app.py" "@app.route('/clean')")
+H3=$(count_in "$APP/app.py" "console_closed")
+H4=$(count_in "$APP/templates/console_index.html" 'data-src="/clean?embed=1')
+H5=$(count_in "$APP/static/alloc_app.js" "na-console-nav")
+H6=$(count_in "$APP/templates/console_index.html" "na-focus-source")
+H7=$(count_in "$APP/templates/na_index.html" "focusSourceCard")
+H8=$(count_in "$APP/templates/na_index.html" "na-focus-source")
+[ "$H1" -ge 1 ] && ok "app.py 根路径 / 已是工作台" || bad "根路径未挂工作台"
+[ "$H2" -ge 1 ] && ok "清洗看板改挂 /clean" || bad "缺少 /clean 路由，工作台清洗 iframe 会 404"
+[ "$H3" -ge 1 ] && ok "旧 /console 入口显式关闭(404)" || bad "/console 未关闭"
+[ "$H4" -ge 1 ] && ok "工作台清洗 iframe 指向 /clean" || bad "清洗 iframe 仍指向根路径会自嵌"
+[ "$H5" -ge 1 ] && ok "凑车去上传改 postMessage 协议" || bad "凑车去上传仍是整页跳出"
+[ "$H6" -ge 1 ] && [ "$H7" -ge 1 ] && [ "$H8" -ge 1 ] && ok "切系统设置+定位数据源卡片链路就位" || bad "数据源卡片定位链路缺失"
+echo "  提示: 入口=http://47.83.129.85:8092（根路径）；/console 已关闭；清洗看板 /clean。"
+echo "  提示: 凑车页缺数据源点「去上传」→ 留工作台切系统设置并高亮对应卡片，不再跳出丢导航。"
+
+say "4.45 凑车优先选仓开关（2026-12-17）"
+J1=$(count_in "$APP/static/alloc_adapter.js" "function fillScore")
+J2=$(count_in "$APP/static/alloc_adapter.js" "whLoad")
+J3=$(count_in "$APP/static/alloc_app.js" "prefer_fill_truck: true")
+J4=$(count_in "$APP/alloc_app/index.html" 'id="preferFill"')
+J5=$(count_in "$APP/static/alloc_app.js" "preferFill: state.params.prefer_fill_truck !== false")
+[ "$J1" -ge 1 ] && [ "$J2" -ge 1 ] && ok "凑车打分+仓内累计体积算法已部署" || bad "凑车优先选仓适配层缺失"
+[ "$J3" -ge 1 ] && [ "$J4" -ge 1 ] && [ "$J5" -ge 1 ] && ok "默认开+页面开关+计算传入已部署" || bad "凑满开关未接通"
+echo "  提示: 调拨页参数区「优先凑满选仓」默认勾选；关掉跑一次可对比旧逻辑。"
 
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then

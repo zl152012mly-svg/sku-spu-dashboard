@@ -778,6 +778,133 @@ except Exception as e:
     ck('G-04', '页面车卡+导出主表+新sheet+挂接计算', False, 'EXC %s' % e)
 
 # =====================================================================
+# H 系列（2026-12-17）：入口收敛到根路径 / + 凑车去上传定位
+# =====================================================================
+try:
+    import app as main_app
+    hc = main_app.app.test_client()
+    root_code = hc.get('/').status_code                 # 未登录 → 302 登录
+    clean_code = hc.get('/clean').status_code           # 看板页（未登录也渲染，API 另守卫）
+    console_code = hc.get('/console').status_code       # 旧入口已关闭 → 404
+    # 已登录（X-Auth-Token 视作 admin）根路径应返回工作台外壳
+    import auth as _auth
+    admin_code = hc.get('/', headers={'X-Auth-Token': _auth.AUTH_TOKEN}).status_code
+    admin_body = hc.get('/', headers={'X-Auth-Token': _auth.AUTH_TOKEN}).get_data(as_text=True)
+    workbench_ok = (admin_code == 200 and 'data-view="alloc"' in admin_body
+                    and 'data-src="/clean?embed=1' in admin_body)
+    route_ok = (root_code == 302 and console_code == 404 and clean_code == 200 and workbench_ok)
+    ck('H-01', '根路径工作台/console关闭404/clean看板',
+       route_ok, {'root': root_code, 'console': console_code, 'clean': clean_code,
+                  'adminRoot': admin_code, 'workbench': workbench_ok})
+except Exception as e:
+    ck('H-01', '根路径工作台/console关闭404/clean看板', False, 'EXC %s' % e)
+
+try:
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    html = (BASE / 'templates' / 'console_index.html').read_text(encoding='utf-8')
+    na = (BASE / 'templates' / 'na_index.html').read_text(encoding='utf-8')
+    py = (BASE / 'app.py').read_text(encoding='utf-8')
+    login = (BASE / 'templates' / 'login.html').read_text(encoding='utf-8')
+    no_top = 'target="_top"' not in js
+    src_map = all(k in js for k in ("demand: 'alloc_demand'", "stock: 'inventory'", "dims: 'sku_dims'"))
+    goto_post = ('na-console-nav' in js and 'focusSource' in js and 'window.gotoSource' in js)
+    parent_ok = ('notifyFocus' in html and 'na-focus-source' in html and 'focusSource' in html)
+    child_ok = ('focusSourceCard' in na and 'na-focus-source' in na and "sourceGrid" in na)
+    login_root = "location.href = '/'" in login
+    console_closed = 'def console_closed' in py and '404' in py
+    ck('H-02', '去上传postMessage+卡片定位+登录跳根+console关闭',
+       no_top and src_map and goto_post and parent_ok and child_ok and login_root and console_closed,
+       {'noTop': no_top, 'srcMap': src_map, 'goto': goto_post, 'parent': parent_ok,
+        'child': child_ok, 'loginRoot': login_root, 'consoleClosed': console_closed})
+except Exception as e:
+    ck('H-02', '去上传postMessage+卡片定位+登录跳根+console关闭', False, 'EXC %s' % e)
+
+# =====================================================================
+# J 系列（2026-12-17）：优先凑满选仓（开关 preferFill）
+# =====================================================================
+try:
+    js_j01 = (
+        "console.log(JSON.stringify({"
+        "complete:A.fillScore(70,5),grow:A.fillScore(20,5),"
+        "newFull:A.fillScore(0,80),newPartial:A.fillScore(0,10),onFull:A.fillScore(80,10)}));"
+    )
+    r = run_node(js_j01)
+    ok = (r['complete'] > r['grow'] > r['newFull'] > r['newPartial'] > r['onFull']
+          and r['complete'] > 9e5 and r['grow'] > 5e5)
+    ck('J-01', '凑车打分分档：补满>续填>空仓整车>空仓不足>已达标',
+       ok, r)
+except Exception as e:
+    ck('J-01', '凑车打分分档：补满>续填>空仓整车>空仓不足>已达标', False, 'EXC %s' % e)
+
+# J-02：用户场景复现 —— A(10件,10方) 原被派到 WH-HOU 凑不满；B(70件,70方) 在 WH-LA。
+# 开启时 B 先落 WH-LA(70方)，A 应改派 WH-LA 补满到 80 方；关闭时保持旧逻辑 A→WH-HOU。
+try:
+    setup = (
+        "var demand=[{sku:'A',demand_qty:10},{sku:'B',demand_qty:70}];"
+        "var stock={A:[{sku:'A',warehouse_code:'WH-HOU',available_qty:100},"
+        "{sku:'A',warehouse_code:'WH-LA',available_qty:100}],"
+        "B:[{sku:'B',warehouse_code:'WH-LA',available_qty:100}]};"
+        "var dims={A:{unit_volume_m3:1},B:{unit_volume_m3:1}};"
+    )
+    js_j02 = (
+        setup +
+        "var on=A.selectWarehouse(demand,stock,{},dims,{preferFill:true});"
+        "var off=A.selectWarehouse(demand,stock,{},dims,{preferFill:false});"
+        "var pick=function(ls,s){var x=(ls||[]).filter(function(l){return l.sku===s&&l.final_qty>0;});"
+        "return x.length?x[0].warehouse_code:'';};"
+        "console.log(JSON.stringify({onA:pick(on,'A'),onB:pick(on,'B'),"
+        "offA:pick(off,'A'),offB:pick(off,'B'),"
+        "onTotalQty:on.reduce(function(s,l){return s+l.final_qty;},0),"
+        "offTotalQty:off.reduce(function(s,l){return s+l.final_qty;},0)}));"
+    )
+    r = run_node(js_j02)
+    ok = (r['onA'] == 'WH-LA' and r['onB'] == 'WH-LA'
+          and r['offA'] == 'WH-HOU' and r['offB'] == 'WH-LA'
+          and r['onTotalQty'] == 80 and r['offTotalQty'] == 80)
+    ck('J-02', '凑满优先：A改派WH-LA成整车；关闭则回旧选仓', ok, r)
+except Exception as e:
+    ck('J-02', '凑满优先：A改派WH-LA成整车；关闭则回旧选仓', False, 'EXC %s' % e)
+
+# J-03：特殊需求指定仓仍是硬约束（即便另一仓能凑满也不换仓）
+try:
+    js_j03 = (
+        "var demand=[{sku:'A',demand_qty:10},{sku:'B',demand_qty:70}];"
+        "var stock={A:[{sku:'A',warehouse_code:'WH-HOU',available_qty:100},"
+        "{sku:'A',warehouse_code:'WH-LA',available_qty:100}],"
+        "B:[{sku:'B',warehouse_code:'WH-LA',available_qty:100}]};"
+        "var dims={A:{unit_volume_m3:1},B:{unit_volume_m3:1}};"
+        "var sp={A:['WH-HOU']};"
+        "var ls=A.selectWarehouse(demand,stock,sp,dims,{preferFill:true});"
+        "var a=(ls||[]).filter(function(l){return l.sku==='A'&&l.final_qty>0;});"
+        "console.log(JSON.stringify({wh:a.length?a[0].warehouse_code:'',"
+        "restricted:a.length?a[0].special_restricted:false,"
+        "restrictedWh:a.length?a[0].special_warehouses:[]}));"
+    )
+    r = run_node(js_j03)
+    ok = (r['wh'] == 'WH-HOU' and r['restricted'] is True and r['restrictedWh'] == ['WH-HOU'])
+    ck('J-03', '指定仓硬约束：能凑满也不换到未指定仓', ok, r)
+except Exception as e:
+    ck('J-03', '指定仓硬约束：能凑满也不换到未指定仓', False, 'EXC %s' % e)
+
+# J-04：开关已接线（默认值/UI/计算传入/快照/导出/上报）
+try:
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    default_on = 'prefer_fill_truck: true' in js
+    ui = 'id="preferFill"' in html and "$('#preferFill')" in js
+    wired = ('preferFill: state.params.prefer_fill_truck !== false' in js and
+             '{ preferFill: preferFill }' in js and
+             'A.selectWarehouse(demand, stockBySku, specialMap, dimBySku' in js)
+    snap = ('优先凑满选仓' in js and 'prefer_fill_truck: res.params.prefer_fill_truck !== false' in js)
+    lib = ('function fillScore' in ad and 'function unitVolOf' in ad and 'whLoad' in ad)
+    ck('J-04', '凑满开关默认开+UI/计算/快照/导出链路接通',
+       default_on and ui and wired and snap and lib,
+       {'default': default_on, 'ui': ui, 'wired': wired, 'snap': snap, 'lib': lib})
+except Exception as e:
+    ck('J-04', '凑满开关默认开+UI/计算/快照/导出链路接通', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:

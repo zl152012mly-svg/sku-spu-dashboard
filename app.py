@@ -980,14 +980,10 @@ def _boot_rebuild():
 
 # ------------------------------------------------------------------ 路由
 @app.route('/')
-def index():
-    return render_template('index.html')
-
-
-@app.route('/console')
 @auth.role_required('sub')
 def console():
-    """统一工作台外壳：左侧导航（4 模块）+ 右侧 iframe。
+    """统一工作台外壳（2026-12-17 入口收敛：从 /console 挪到根路径 /）。
+    左侧导航（多模块）+ 右侧 iframe；旧 /console 已关闭返回 404。
     模块一 SKU&SPU数据清洗 / 模块四 系统设置 仅管理员可见；运营(sub)仅见新品/新色跟进。"""
     # 外壳只有几 KB，强制不缓存：避免部署后用户还拿着旧版导航/postMessage 协议，
     # 造成「左侧高亮与 iframe 内容不一致」。模块页自身仍走 ?v={{ ASSET_VER }} 缓存。
@@ -997,12 +993,25 @@ def console():
     return resp
 
 
+@app.route('/clean')
+def index():
+    """SKU&SPU 清洗看板本体：原挂在根路径 /，因工作台收敛到 / 改挂 /clean。
+    工作台 iframe 与旧书签统一走 /clean?embed=1；独立访问 /clean 仍可打开看板。"""
+    return render_template('index.html')
+
+
+@app.route('/console')
+def console_closed():
+    """旧工作台入口已废弃（2026-12-17 收敛到根路径 /），保留路由显式返回 404。"""
+    return ('Not Found', 404)
+
+
 @app.route('/login')
 def login_page():
     """登录页：退出登录 / 未登录直达工作台时落地到这里。
     已登录则直接进工作台，避免重复输入。"""
     if auth.current_role() in ('admin', 'sub'):
-        return redirect('/console')
+        return redirect('/')
     return render_template('login.html')
 
 
