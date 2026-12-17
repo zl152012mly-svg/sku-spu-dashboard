@@ -128,7 +128,7 @@
         var rows = rowsOf(v);
         return { ready: !!(v.ready !== undefined ? v.ready : (rows ? rows.length : (v.count !== undefined ? n(v.count) > 0 : false))),
           count: n(v.count !== undefined ? v.count : (rows ? rows.length : 0)),
-          updated_at: v.updated_at || '' };
+          updated_at: v.updated_at || '', diag: v.diag || '', error: v.error || '' };
       }
     }
     var arr = pickRows(data, names);
@@ -154,7 +154,7 @@
 
   function loadBootstrap() {
     setProgress('正在加载数据源状态…', 8);
-    Promise.all([api('/alloc/api/bootstrap'), api('/alloc/api/transfer-groups').catch(function () { return []; })])
+    Promise.all([api('/alloc/api/bootstrap?limit=50000'), api('/alloc/api/transfer-groups').catch(function () { return []; })])
       .then(function (r) {
         var b = r[0] || {};
         var tg = r[1];
@@ -197,8 +197,12 @@
     var html = '';
     defs.forEach(function (d) {
       var s = sourceStatus(data, d.k, d.names);
+      var zeroHint = (s.diag || s.error) ? ' · ' + esc(s.diag || s.error) : '';
+      var detail = s.ready
+        ? ('已就绪 · ' + s.count + ' 行' + (s.updated_at ? ' · ' + esc(s.updated_at) : '') + (s.count === 0 ? zeroHint : ''))
+        : ('未就绪/0 行' + zeroHint);
       html += '<div class="src ' + (s.ready ? 'ok' : 'missing') + '"><span class="src-ico">' + (s.ready ? '✔' : '✘') + '</span>' +
-        '<div><b>' + d.label + '</b><div class="sub">' + (s.ready ? ('已就绪 · ' + s.count + ' 行' + (s.updated_at ? ' · ' + esc(s.updated_at) : '')) : '未就绪/0 行') + '</div></div>' +
+        '<div><b>' + d.label + '</b><div class="sub">' + detail + '</div></div>' +
         (s.ready ? '' : '<a class="link" href="' + d.jump + '" target="_top">去上传</a>') + '</div>';
     });
     $('#allocSources').innerHTML = html;

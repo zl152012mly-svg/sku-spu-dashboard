@@ -521,6 +521,10 @@ def load_inventory():
         return {}
     print(f"  -> 使用文件: {filepath.name}")
     df = pd.read_excel(str(filepath), engine='openpyxl')
+    # 2026-12-17: 库存清单首列表头可能是「名称」而非「SKU」(与调拨/新色同源同一份表)。
+    # 统一 rename 成 SKU, 避免下面 row.get('SKU') 全读成空 → 在库判断全部落空。
+    if 'SKU' not in df.columns and '名称' in df.columns:
+        df = df.rename(columns={'名称': 'SKU'})
     inventory = {}
     # 2026-12-16: 库存清单新增「仓库」列，同 SKU 会按仓拆成多行。
     # 老逻辑 inventory[sku]=qty 会相互覆盖导致少算；改为跨仓累加（含 CG 平台仓，

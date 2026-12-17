@@ -80,7 +80,8 @@ HEADER_ALIASES = {
     },
     'alloc_stock': {
         'warehouse_code': ['仓库', '仓', 'warehouse', 'warehouse code'],
-        'sku': ['sku', 'ns sku', 'nssku'],
+        # 2026-12-17: 库存清单首列表头实际是「名称」(值为 SKU)，此前只认 sku 导致整表读成 0 行。
+        'sku': ['sku', 'ns sku', 'nssku', '名称', '商品名称', '产品名称'],
         'available_qty': ['库存量', '库存', '可用量', 'available', 'available qty'],
     },
     'alloc_dims': {
@@ -289,7 +290,7 @@ def _postprocess_rows(slot, rows):
     return rows
 
 
-def _slot_payload(slot, with_rows=True, row_limit=5000):
+def _slot_payload(slot, with_rows=True, row_limit=50000):
     path, info = _locate_slot(slot)
     out = {
         'ready': False,
@@ -299,12 +300,14 @@ def _slot_payload(slot, with_rows=True, row_limit=5000):
         'error': info.get('error', ''),
         'aliases': HEADER_ALIASES.get(slot, {}),
         'data': [],
+        'diag': '',
     }
     if path is None:
         return out
     try:
         rows, header, hits = _read_xlsx_rows(path, HEADER_ALIASES[slot],
                                              limit=row_limit if with_rows else 0)
+        raw_count = len(rows)
         if with_rows:
             rows = _postprocess_rows(slot, rows)
         out['ready'] = True
@@ -312,6 +315,20 @@ def _slot_payload(slot, with_rows=True, row_limit=5000):
         out['header'] = header
         out['alias_hits'] = hits
         out['data'] = rows if with_rows else []
+        # 0 行诊断：区分「表头没命中」与「全被平台仓/空SKU过滤」，页面可直接显示原因。
+        if raw_count > 0 and len(rows) == 0:
+            need = len(HEADER_ALIASES.get(slot, {}))
+            if hits < need:
+                out['diag'] = ('表头命中 %d/%d 列，实际表头=%s；请核对列名'
+                               % (hits, need, '|'.join(str(h) for h in header)))
+            elif slot == 'alloc_stock':
+                out['diag'] = '解析到 %d 行，但仓库列为空或全为 KH-Wayfair-CG 平台仓，被全部过滤' % raw_count
+            else:
+                out['diag'] = '解析到 %d 行，但关键字段为空被全部过滤' % raw_count
+        elif raw_count == 0:
+            out['diag'] = '文件已定位但未解析到数据行'
+        elif len(rows) < raw_count:
+            out['diag'] = '原始 %d 行 → 过滤后 %d 行（平台仓/空SKU）' % (raw_count, len(rows))
     except Exception as e:
         out['error'] = '%s: %s' % (type(e).__name__, str(e)[:160])
     return out
@@ -473,9 +490,9 @@ def api_bootstrap():
     """下发三槽解析行数组 + ready/行数/更新时间 + 固定参数；不做计算。"""
     with_rows = request.args.get('rows', '1') not in ('0', 'false', 'no')
     try:
-        row_limit = int(request.args.get('limit', '5000'))
+        row_limit = int(request.args.get('limit', '50000'))
     except (TypeError, ValueError):
-        row_limit = 5000
+        row_limit = 50000
     sources = {slot: _slot_payload(slot, with_rows=with_rows, row_limit=row_limit)
                for slot in ('alloc_demand', 'alloc_stock', 'alloc_dims')}
 
@@ -490,6 +507,7 @@ def api_bootstrap():
             'updated_at': s['updated_at'],
             'file': s['file'],
             'error': s['error'],
+            'diag': s.get('diag', ''),
         }
 
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')

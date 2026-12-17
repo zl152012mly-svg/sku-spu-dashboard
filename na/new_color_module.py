@@ -732,6 +732,10 @@ def compute_new_colors(base_dir, color_archive=None):
 
     # ---- 在库 + 在途 池 (提前读取, 用于生命周期解析 + 后续建池) ----
     inv = pd.read_excel(f_inv, engine='openpyxl')
+    # 2026-12-17: 库存清单首列表头可能是「名称」而非「SKU」(同一份表在调拨模块也叫「名称」)。
+    # 统一 rename 成 SKU, 避免下方 inv['SKU'] 直接 KeyError / 全表读成空。
+    if 'SKU' not in inv.columns and '名称' in inv.columns:
+        inv = inv.rename(columns={'名称': 'SKU'})
     inv = inv[pd.notna(inv['SKU'])]
     tr = pd.read_excel(f_transit, engine='openpyxl')
     tr = tr[pd.notna(tr['SKU'])]
