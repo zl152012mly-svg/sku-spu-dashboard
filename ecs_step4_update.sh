@@ -102,8 +102,9 @@ sudo systemctl restart sku-spu.service
 sleep 5
 
 say "4. 验证结果"
-V=$(curl -s http://127.0.0.1:8092/ | grep -o 'app.js?v=[0-9A-Za-z._-]*' | head -1)
-[ -n "$V" ] && ok "前端版本号: $V  （ASSET_VERSION + 文件内容哈希，由 app.py 注入）" || bad "取不到版本号，服务可能没起来"
+# 2026-12-17 入口收敛后根路径 / 未登录会 302（空body），改用未登录也能渲染、且带 app.js?v= 的 /clean 取版本号
+V=$(curl -s http://127.0.0.1:8092/clean | grep -o 'app.js?v=[0-9A-Za-z._-]*' | head -1)
+[ -n "$V" ] && ok "前端版本号: $V  （ASSET_VERSION + 文件内容哈希，由 app.py 注入）" || bad "取不到版本号，服务可能没起来（可稍等几秒再刷 /clean 看）"
 AV=$(cat "$APP/ASSET_VERSION" 2>/dev/null | head -1 | tr -d '\r\n')
 if [ -n "$AV" ]; then
   ok "ASSET_VERSION 基准号: $AV"
