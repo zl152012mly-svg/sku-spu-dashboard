@@ -692,7 +692,7 @@
     var model = (runtime.board && runtime.board.model) || A.buildBoardModel(demand, [], runtime.stock, specialMap, dimBySku);
     var parsed = A.parseOfflineBoardRows(rows, model);
     var rep = parsed.report;
-    if (!rep.dataRows) { toast('文件里没读到数据行（请确认第1列是 SKU、后面是「仓库 + 调拨数量」成对列）', 'warn'); return; }
+    if (!rep.dataRows) { toast('文件里没读到数据行（请确认第1列是 SKU，表头写仓库名或每行写「仓库+调拨数量」）', 'warn'); return; }
     if (!rep.cells) {
       showImportReport(rep, { file: filename, sum: A.boardSummary(model, parsed.draft), applied: false });
       toast('导入未写入任何格子：请看导入报告里的忽略原因', 'warn');
@@ -725,23 +725,66 @@
   }
 
   // 入口2：只测算线下凑车车辆账面体积（m³）——不改看板/方案，不做3D
+  // 2026-12-18 口径：测算覆盖整张线下表（含不在需求表的 SKU），单件体积取「SKU尺寸信息」、
+  // 每仓库存取「库存清单」；导入入口仍只用需求 SKU 的看板，口径不变。
+  function normSku(s) { return String(s == null ? '' : s).replace(/[\s\u3000\u00a0]+/g, '').toUpperCase(); }
+  function collectOfflineSkus(rows) {
+    var out = [], seen = {};
+    (rows || []).forEach(function (arr) {
+      if (!Array.isArray(arr)) return;
+      var s = String(arr[0] == null ? '' : arr[0]).trim();
+      if (!s || /^(sku|sku名称|货号|货品|货品名称|商品|商品名称|产品|产品名称|品名|合计|小计|总计|total)$/i.test(s)) return;
+      var k = normSku(s);
+      if (!k || seen[k]) return;
+      seen[k] = 1; out.push(s);
+    });
+    return out;
+  }
+  function buildMeasureModel(ctx, offSkus) {
+    // 规范拼写：需求表优先、其次线下表、最后库存表；避免大小写/空格差异导致漏配体积或库存
+    var canon = {};
+    ctx.demand.forEach(function (d) { var k = normSku(d.sku); if (k && !canon[k]) canon[k] = String(d.sku); });
+    offSkus.forEach(function (s) { var k = normSku(s); if (k && !canon[k]) canon[k] = s; });
+    var stock = (runtime.stock || []).map(function (s) {
+      var k = normSku(s.sku), sku = canon[k] || String(s.sku || '');
+      if (k && !canon[k]) canon[k] = sku;
+      return Object.assign({}, s, { sku: sku });
+    });
+    var dimAll = {};
+    Object.keys(ctx.dimBySku).forEach(function (k) {
+      var nk = normSku(k), d = ctx.dimBySku[k];
+      dimAll[k] = d; if (nk) dimAll[nk] = d;
+      if (canon[nk]) dimAll[canon[nk]] = d;
+    });
+    var demandKeys = {};
+    ctx.demand.forEach(function (d) { demandKeys[normSku(d.sku)] = 1; });
+    var extra = offSkus.filter(function (s) { return !demandKeys[normSku(s)]; });
+    var demandAll = ctx.demand.concat(extra.map(function (s) {
+      return { sku: canon[normSku(s)] || s, demand_qty: 0 };
+    }));
+    return {
+      model: A.buildBoardModel(demandAll, [], stock, ctx.specialMap, dimAll),
+      scope: { total: offSkus.length, demand: offSkus.length - extra.length, extra: extra.length }
+    };
+  }
   function applyOfflineMeasure(rows, filename) {
     var ctx = importCtxOk();
     if (!ctx) { toast('数据校验未通过，无法测算（请先修正数据源/尺寸）', 'warn'); return; }
-    // 用干净的看板模型（不依赖当前看板草稿），只为拿到 需求SKU/库存/上限/单件体积/仓名
-    var model = A.buildBoardModel(ctx.demand, [], runtime.stock, ctx.specialMap, ctx.dimBySku);
-    var parsed = A.parseOfflineBoardRows(rows, model);
+    var built = buildMeasureModel(ctx, collectOfflineSkus(rows));
+    var model = built.model;
+    var parsed = A.parseOfflineBoardRows(rows, model, { skipOverDemand: true });
     var rep = parsed.report;
-    if (!rep.dataRows) { toast('文件里没读到数据行（请确认第1列是 SKU、后面是「仓库 + 调拨数量」成对列）', 'warn'); return; }
+    if (!rep.dataRows) { toast('文件里没读到数据行（请确认第1列是 SKU，表头写仓库名或每行写「仓库+调拨数量」）', 'warn'); return; }
     var est = A.estimateOfflineBookCars(parsed.draft, model);
     runtime.measure = {
       file: filename, report: rep, est: est, at: new Date().toISOString(),
-      batch: 'MZ-' + ymd() + '-' + hhmm()
+      batch: 'MZ-' + ymd() + '-' + hhmm(), skuScope: built.scope
     };
     showMeasureReport();
     emit('transfer_measure_board', {
       rows: rep.dataRows, matched: rep.matchedRows, cells: rep.cells, qty: est.summary.qty,
-      volume: est.summary.volume, trucks: est.summary.truckCount
+      volume: est.summary.volume, trucks: est.summary.truckCount, sku_total: built.scope.total,
+      sku_extra: built.scope.extra
     });
     if (!est.cars.length) toast('没有可测算的有效格：请看测算报告里的忽略原因', 'warn');
     else toast('已按账面体积测算：' + est.summary.truckCount + ' 车 / 共 ' + est.summary.volume + ' m³（未改动当前看板与方案）', 'ok');
@@ -755,13 +798,17 @@
       '<span style="margin-left:auto;display:flex;gap:6px">' +
       '<button type="button" class="btn sm" id="btnMeasureExport">导出测算表</button>' +
       '<button type="button" class="btn sm ghost" id="btnMeasureClose">清空测算</button></span></div>';
-    html += '<div class="ir-line">读取数据行 <b>' + rep.dataRows + '</b> 行 · 命中需求 SKU <b>' + rep.matchedRows +
-      '</b> 个 · 有效格 <b>' + rep.cells + '</b> 格 · 调拨总件数 <b>' + s.qty +
+    var sc = m.skuScope;
+    html += '<div class="ir-line">读取数据行 <b>' + rep.dataRows + '</b> 行 · ' + (sc
+      ? '线下表 SKU <b>' + sc.total + '</b> 个（需求 SKU <b>' + sc.demand + '</b> · 额外 SKU <b>' + sc.extra + '</b>，全部纳入测算）'
+      : '命中需求 SKU <b>' + rep.matchedRows + '</b> 个') +
+      ' · 有效格 <b>' + rep.cells + '</b> 格 · 调拨总件数 <b>' + s.qty +
       '</b> 件 · 总账面体积 <b class="good">' + s.volume + '</b> m³ · 合计 <b>' + s.truckCount +
       '</b> 车（达标≥75方 <b class="good">' + s.reachedTrucks + '</b> 车 · 不足 <b class="warn-t">' + s.underMinTrucks + '</b> 车）</div>';
+    html += importLayoutNote(rep);
     html += importWarnListHtml(rep);
     if (!est.cars.length) {
-      html += '<div class="ir-note">没有可测算的有效格（全部被忽略）——请检查上面的忽略原因；线下表格式：第1列 SKU，之后每两列一组「仓库（编码或名称）+ 调拨数量」。</div>';
+      html += '<div class="ir-note">没有可测算的有效格（全部被忽略）——请检查上面的忽略原因；线下表支持两种格式：①宽表（第1列 SKU，表头每仓写仓库名、数量写在同列或相邻「调拨数量」列）；②行式（每行「仓库 + 调拨数量」成对列）。</div>';
       host.innerHTML = html; host.hidden = false; bindMeasureReportEvents(); return;
     }
     html += '<table class="mini-table"><thead><tr><th>出货仓</th><th>调拨件数</th><th>账面体积m³</th><th>车数</th>' +
@@ -787,7 +834,9 @@
       html += '<div class="ir-line"><span class="bad">单件体积缺失（已跳过）</span>：' + esc(est.zeroVolSkus.join('、')) + '</div>';
     }
     html += '<div class="ir-note">口径：每车账面体积 = Σ(调拨数量 × 单件体积)；按仓独立装车、每车 ≤88 m³（整件装不下拆同仓下一车）、' +
-      '装载率 = 账面 ÷ 90、≥75 m³ 达标；只看账面体积，不做 3D 实装校验，<b>不改动当前看板/凑车方案</b>。要按这张表正式凑车请用「导入线下凑车表」。</div>';
+      '装载率 = 账面 ÷ 90、≥75 m³ 达标；只看账面体积，不做 3D 实装校验，<b>不改动当前看板/凑车方案</b>。' +
+      (sc ? '<b>测算覆盖整张线下表</b>（额外 SKU 的单件体积取「SKU尺寸信息」、每仓库存取「库存清单」）；' : '') +
+      '要按这张表正式凑车请用「导入线下凑车表」（只写需求 SKU 的看板）。</div>';
     host.innerHTML = html;
     host.hidden = false;
     bindMeasureReportEvents();
@@ -801,14 +850,21 @@
     var m = runtime.measure;
     if (!m || !window.XLSX) { toast('导出组件未就绪，请刷新后重试', 'err'); return; }
     try {
-      var est = m.est, s = est.summary, rep = m.report, c = A.ALLOC_CONST;
+      var est = m.est, s = est.summary, rep = m.report, c = A.ALLOC_CONST, sc = m.skuScope;
       var wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      var sumAoa = [
         ['线下凑车账面体积测算', ''],
         ['文件', m.file || ''],
         ['测算时间', m.at || ''],
-        ['读取数据行', rep.dataRows],
-        ['命中需求 SKU', rep.matchedRows],
+        ['读取数据行', rep.dataRows]
+      ];
+      if (sc) sumAoa = sumAoa.concat([
+        ['线下表 SKU 数(全部纳入测算)', sc.total],
+        ['其中需求 SKU', sc.demand],
+        ['其中额外 SKU(尺寸表取体积)', sc.extra]
+      ]);
+      else sumAoa.push(['命中需求 SKU', rep.matchedRows]);
+      sumAoa = sumAoa.concat([
         ['有效格数', rep.cells],
         ['调拨总件数', s.qty],
         ['总账面体积m³', s.volume],
@@ -816,8 +872,9 @@
         ['达标车数(≥75m³)', s.reachedTrucks],
         ['不足车数(<75m³)', s.underMinTrucks],
         ['涉及仓库数', s.warehouseCount],
-        ['口径', '每车账面体积=Σ(调拨数量×单件体积)；按仓独立装车、每车≤' + c.MAX_PACK_M3 + 'm³（整件装不下拆同仓下一车）；装载率=账面÷' + c.NOMINAL_M3 + '；≥' + c.MIN_BOOK_M3 + 'm³达标；不做3D实装、不改动当前看板与方案']
-      ]), '测算汇总');
+        ['口径', '每车账面体积=Σ(调拨数量×单件体积)；按仓独立装车、每车≤' + c.MAX_PACK_M3 + 'm³（整件装不下拆同仓下一车）；装载率=账面÷' + c.NOMINAL_M3 + '；≥' + c.MIN_BOOK_M3 + 'm³达标；不做3D实装、不改动当前看板与方案' + (sc ? '；测算覆盖整张线下表，额外SKU单件体积取SKU尺寸信息' : '')]
+      ]);
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sumAoa), '测算汇总');
       var whAoa = [['出货仓', '仓库名称', '调拨件数', '账面体积m³', '车数', '达标车数(≥75)', '不足车数', '各车账面体积m³']];
       est.warehouses.forEach(function (w) {
         whAoa.push([w.warehouse_code, w.name || '', w.qty, w.volume, w.truckCount, w.reachedTrucks, w.underMinTrucks,
@@ -859,14 +916,25 @@
     }
   }
   // 导入/测算共用的忽略项提示（大白话列出被忽略的格与原因）
+  function importLayoutNote(rep) {
+    if (!rep) return '';
+    return rep.layout === 'header'
+      ? '<div class="ir-line">识别格式：<b>宽表</b> · 表头仓库列 <b>' + (rep.warehouseCols || 0) +
+        '</b> 个（仓库名写在表头，数量写在同列或其「调拨数量」列）</div>'
+      : '<div class="ir-line">识别格式：<b>行式</b> · 每行「仓库 + 调拨数量」成对列</div>';
+  }
   function importWarnListHtml(rep) {
     var warns = [];
     if (rep.unknownSkus.length) warns.push('不在需求表的 SKU（已忽略）<b>' + rep.unknownSkus.length + '</b> 个：' + esc(rep.unknownSkus.slice(0, 8).join('、')) + (rep.unknownSkus.length > 8 ? ' …' : ''));
-    if (rep.unknownWarehouses.length) warns.push('无法识别的仓库名（已忽略）<b>' + rep.unknownWarehouses.length + '</b> 个：' + esc(rep.unknownWarehouses.slice(0, 8).join('、')) + (rep.unknownWarehouses.length > 8 ? ' …' : ''));
+    if (rep.unknownWarehouses.length) {
+      var known = (rep.knownWarehouses || []).slice(0, 12).join('、');
+      warns.push('无法识别的仓库名（已忽略）<b>' + rep.unknownWarehouses.length + '</b> 个：' + esc(rep.unknownWarehouses.slice(0, 8).join('、')) + (rep.unknownWarehouses.length > 8 ? ' …' : '') +
+        (known ? '<br><span class="sub">当前可用仓库编码：' + esc(known) + ((rep.knownWarehouses || []).length > 12 ? ' …' : '') + '</span>' : ''));
+    }
     if (rep.noStockCells.length) warns.push('该 SKU 在该仓无库存（已忽略）<b>' + rep.noStockCells.length + '</b> 格：' + esc(rep.noStockCells.slice(0, 6).map(function (x) { return x.sku + '@' + x.wh + '×' + x.qty; }).join('；')) + (rep.noStockCells.length > 6 ? ' …' : ''));
     if (rep.lockedCells.length) warns.push('特殊需求指定仓之外（已忽略，不自动换仓）<b>' + rep.lockedCells.length + '</b> 格：' + esc(rep.lockedCells.slice(0, 6).map(function (x) { return x.sku + '@' + x.wh + '×' + x.qty; }).join('；')) + (rep.lockedCells.length > 6 ? ' …' : ''));
     if (rep.invalidCells.length) warns.push('数量/仓库填写异常（已忽略）<b>' + rep.invalidCells.length + '</b> 格：' + esc(rep.invalidCells.slice(0, 5).map(function (x) { return x.sku + (x.wh ? '@' + x.wh : '') + '（' + x.raw + '，' + x.why + '）'; }).join('；')));
-    if (rep.overStockCells.length) warns.push('<span class="bad">超过可调拨库存（保留数量并标红，改对后才能重算）<b>' + rep.overStockCells.length + '</b> 格：' + esc(rep.overStockCells.slice(0, 6).map(function (x) { return x.sku + '@' + x.wh + ' 填' + x.qty + '/上限' + x.hard; }).join('；')) + (rep.overStockCells.length > 6 ? ' …' : '') + '</span>');
+    if (rep.overStockCells.length) warns.push('<span class="bad">超过可调拨库存（数量保留并标红；测算按填写数量计入，导入重算前须修正）<b>' + rep.overStockCells.length + '</b> 格：' + esc(rep.overStockCells.slice(0, 6).map(function (x) { return x.sku + '@' + x.wh + ' 填' + x.qty + '/上限' + x.hard; }).join('；')) + (rep.overStockCells.length > 6 ? ' …' : '') + '</span>');
     if (rep.overDemandSkus.length) warns.push('<span class="warn-t">合计超需求（标红，允许继续）<b>' + rep.overDemandSkus.length + '</b> 个 SKU：' + esc(rep.overDemandSkus.slice(0, 6).map(function (x) { return x.sku + ' 需' + x.demand + ' 调' + x.alloc; }).join('；')) + (rep.overDemandSkus.length > 6 ? ' …' : '') + '</span>');
     return warns.length ? '<ul class="ir-list">' + warns.map(function (w) { return '<li>' + w + '</li>'; }).join('') + '</ul>' : '';
   }
@@ -878,6 +946,7 @@
     html += '<div class="ir-line">读取数据行 <b>' + rep.dataRows + '</b> 行 · 命中需求 SKU <b>' + rep.matchedRows +
       '</b> 个 · 写入看板草稿 <b class="' + (ctx.applied ? 'good' : 'bad') + '">' + rep.cells + '</b> 格' +
       ' · 忽略 0 数量 ' + rep.zeroIgnored + ' 格' + (rep.duplicateCells ? ' · 重复格累加 ' + rep.duplicateCells + ' 格' : '') + '</div>';
+    html += importLayoutNote(rep);
     html += importWarnListHtml(rep);
     if (ctx.applied) html += '<div class="ir-note">' + ((sum.totals && sum.totals.overStockCells > 0)
       ? '看板已填好但未重算（有标红格）。修正后点看板上的「按看板重算凑车」。'

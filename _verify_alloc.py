@@ -1231,6 +1231,162 @@ except Exception as e:
     ck('M-03', '两个入口UI/只测算不改方案/导出4表/4.48自查', False, 'EXC %s' % e)
 
 # =====================================================================
+# N 系列（2026-12-18）：线下表「宽表」兼容 —— 仓库名写在表头、数量写在同列或相邻「调拨数量」列
+# =====================================================================
+try:
+    # N-01: 复刻用户「调拨数量汇总表」——表头仓库名(含换行)/右侧「调拨数量」标签列为空/数量写在仓库名列
+    js_n01 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:10}];"
+        "var stock=["
+        "{sku:'S1',warehouse_code:'KH-Houston-4PX',available_qty:20},"
+        "{sku:'S1',warehouse_code:'KH-LA-DcSelf',available_qty:20},"
+        "{sku:'S1',warehouse_code:'KH-LA-GC31',available_qty:20},"
+        "{sku:'S2',warehouse_code:'KH-Houston-4PX',available_qty:20},"
+        "{sku:'S2',warehouse_code:'KH-LA-DcSelf',available_qty:20},"
+        "{sku:'S2',warehouse_code:'KH-LA-GC31',available_qty:20}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var model=A.buildBoardModel(demand,[],stock,sm,{S1:{unit_volume_m3:1},S2:{unit_volume_m3:2}});"
+        "var rows=[['SKU','KH-\\nHouston-\\n4PX','调拨数量','KH-LA-DcSelf','调拨数量','KH-LA-GC31','调拨数量'],"
+        "['S1',4,'',1,'','',''],"
+        "['S2',31,'','','',19,''],"
+        "['S1',0,'',72,'',6,''],"
+        "['合计','','','','','','']];"
+        "var r=A.parseOfflineBoardRows(rows,model);"
+        "console.log(JSON.stringify({draft:r.draft,rep:r.report}));"
+    )
+    r = run_node(js_n01)
+    d, rep = r['draft'], r['rep']
+    ok = (rep['layout'] == 'header' and rep['warehouseCols'] == 3
+          and rep['dataRows'] == 3 and rep['matchedRows'] == 3 and rep['cells'] == 6
+          and rep['duplicateCells'] == 1 and rep['zeroIgnored'] == 1
+          and rep['unknownWarehouses'] == []
+          and d.get('S1', {}).get('KH-Houston-4PX') == 4
+          and d.get('S1', {}).get('KH-LA-DcSelf') == 73
+          and d.get('S1', {}).get('KH-LA-GC31') == 6
+          and d.get('S2', {}).get('KH-Houston-4PX') == 31
+          and d.get('S2', {}).get('KH-LA-GC31') == 19
+          and any(x['sku'] == 'S1' and x['wh'] == 'KH-LA-DcSelf' and x['qty'] == 73
+                  for x in rep['overStockCells']))
+    ck('N-01', '宽表:表头仓库名/换行归一/数量同列/标签列为空/重复累加/超库存', ok,
+       {'layout': rep['layout'], 'cols': rep['warehouseCols'], 'cells': rep['cells'], 'draft': d})
+except Exception as e:
+    ck('N-01', '宽表:表头仓库名/换行归一/数量同列/标签列为空/重复累加/超库存', False, 'EXC %s' % e)
+
+try:
+    # N-02: 数量写在相邻「调拨数量」列 / 表头未知仓诊断 / 行式旧版式回退不回归
+    js_n02 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:10}];"
+        "var stock=[{sku:'S1',warehouse_code:'WH-A',available_qty:20},{sku:'S1',warehouse_code:'WH-B',available_qty:20},"
+        "{sku:'S2',warehouse_code:'WH-A',available_qty:20},{sku:'S2',warehouse_code:'WH-B',available_qty:20}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var model=A.buildBoardModel(demand,[],stock,sm,{S1:{unit_volume_m3:1},S2:{unit_volume_m3:1}});"
+        "var r1=A.parseOfflineBoardRows([['SKU','WH-A','调拨数量','WH-B','调拨数量','XX-UNKNOWN','调拨数量'],"
+        "['S1','',3,'',5,'',7],['S2','',4,'','','',9]],model);"
+        "var r2=A.parseOfflineBoardRows([['SKU','仓库1','调拨数量','仓库2','调拨数量'],"
+        "['S1','WH-A',2,'WH-B',1]],model);"
+        "console.log(JSON.stringify({d1:r1.draft,p1:r1.report,d2:r2.draft,p2:r2.report}));"
+    )
+    r = run_node(js_n02)
+    d1, p1, d2, p2 = r['d1'], r['p1'], r['d2'], r['p2']
+    ok = (p1['layout'] == 'header' and p1['warehouseCols'] == 3 and p1['cells'] == 3
+          and d1.get('S1', {}).get('WH-A') == 3 and d1.get('S1', {}).get('WH-B') == 5
+          and d1.get('S2', {}).get('WH-A') == 4
+          and p1['unknownWarehouses'] == ['XX-UNKNOWN']
+          and 'WH-A' in p1['knownWarehouses'] and 'WH-B' in p1['knownWarehouses']
+          and p2['layout'] == 'pair' and p2['warehouseCols'] == 0 and p2['cells'] == 2
+          and d2.get('S1', {}).get('WH-A') == 2 and d2.get('S1', {}).get('WH-B') == 1
+          and p2['unknownWarehouses'] == [])
+    ck('N-02', '宽表:数量在相邻标签列/未知仓诊断+可用仓提示/行式回退不回归', ok,
+       {'p1': {k: p1[k] for k in ('layout', 'cells', 'unknownWarehouses')},
+        'p2': {k: p2[k] for k in ('layout', 'cells')}, 'd1': d1, 'd2': d2})
+except Exception as e:
+    ck('N-02', '宽表:数量在相邻标签列/未知仓诊断+可用仓提示/行式回退不回归', False, 'EXC %s' % e)
+
+try:
+    # N-03: 前端/模板/部署契约——识别格式提示+仓库诊断+双版式说明+4.49自查
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    html = (BASE / 'alloc_app' / 'index.html').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    ecs = (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8')
+    adp = all(k in ad for k in ("report.layout = 'header'", 'c.qtyIdx = best',
+                                'function isGenericWhHeader', 'function resolveWh'))
+    ui = all(k in js for k in ('function importLayoutNote', 'importLayoutNote(rep)',
+                               '当前可用仓库编码'))
+    hint = ('导入线下凑车表格式' in html and '宽表（推荐' in html and '行式' in html)
+    ecs449 = ('4.49' in ecs and "report.layout = 'header'" in ecs and '宽表' in ecs)
+    ok = adp and ui and hint and ecs449
+    ck('N-03', '宽表兼容:识别格式提示/仓库编码诊断/双版式说明/4.49自查', ok,
+       {'adp': adp, 'ui': ui, 'hint': hint, 'ecs449': ecs449})
+except Exception as e:
+    ck('N-03', '宽表兼容:识别格式提示/仓库编码诊断/双版式说明/4.49自查', False, 'EXC %s' % e)
+
+try:
+    # N-04: 测算覆盖整张线下表——额外 SKU 用尺寸表体积参与装车，跳过「超需求」噪声，导入口径不变
+    js_n04 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'EXTRA',demand_qty:0}];"
+        "var stock=[{sku:'S1',warehouse_code:'WH-A',available_qty:20},"
+        "{sku:'S1',warehouse_code:'WH-B',available_qty:20},"
+        "{sku:'EXTRA',warehouse_code:'WH-A',available_qty:20},"
+        "{sku:'EXTRA',warehouse_code:'WH-B',available_qty:20}];"
+        "var sm=A.buildSpecialMap([]);"
+        "var dims={S1:{unit_volume_m3:1},EXTRA:{unit_volume_m3:2}};"
+        "var model=A.buildBoardModel(demand,[],stock,sm,dims);"
+        "var rows=[['SKU','WH-A','调拨数量','WH-B','调拨数量'],"
+        "['S1',5,'',3,''],['EXTRA',10,'',4,'']];"
+        "var p=A.parseOfflineBoardRows(rows,model,{skipOverDemand:true});"
+        "var e=A.estimateOfflineBookCars(p.draft,model);"
+        "var q=A.parseOfflineBoardRows(rows,model);"
+        "console.log(JSON.stringify({draft:p.draft,rep:p.report,est:e.summary,"
+        "cars:e.cars.map(function(c){return [c.warehouse_code,c.book_vol,c.qty];}),"
+        "overNormal:q.report.overDemandSkus.length}));"
+    )
+    r = run_node(js_n04)
+    d, rep, s = r['draft'], r['rep'], r['est']
+    ok = (rep['layout'] == 'header' and rep['unknownSkus'] == []
+          and rep['overDemandSkus'] == [] and r['overNormal'] > 0
+          and d.get('S1', {}).get('WH-A') == 5 and d.get('S1', {}).get('WH-B') == 3
+          and d.get('EXTRA', {}).get('WH-A') == 10 and d.get('EXTRA', {}).get('WH-B') == 4
+          and s['qty'] == 22 and abs(s['volume'] - 36) < 1e-6
+          and any(c[0] == 'WH-A' and abs(c[1] - 25) < 1e-6 for c in r['cars'])
+          and any(c[0] == 'WH-B' and abs(c[1] - 11) < 1e-6 for c in r['cars']))
+    ck('N-04', '测算全表:额外SKU取尺寸表体积参与装车/跳过超需求/导入口径不变', ok,
+       {'draft': d, 'summary': s, 'cars': r['cars'], 'overNormal': r['overNormal']})
+    js = (BASE / 'static' / 'alloc_app.js').read_text(encoding='utf-8')
+    ad = (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+    ecs = (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8')
+    flow = all(k in js for k in ('function collectOfflineSkus', 'function buildMeasureModel',
+                                 'skuScope: built.scope', "A.parseOfflineBoardRows(rows, model, { skipOverDemand: true })",
+                                 '线下表 SKU 数(全部纳入测算)'))
+    keep = 'A.parseOfflineBoardRows(rows, model)' in js and 'opts.skipOverDemand' in ad
+    ecs449 = ('4.49' in ecs and 'buildMeasureModel' in ecs and 'opts.skipOverDemand' in ecs)
+    ok2 = flow and keep and ecs449
+    ck('N-04b', '测算全表:前端接线/导入入口不受影响/4.49自查', ok2,
+       {'flow': flow, 'keep': keep, 'ecs449': ecs449})
+except Exception as e:
+    ck('N-04', '测算全表:额外SKU取尺寸表体积参与装车/跳过超需求/导入口径不变', False, 'EXC %s' % e)
+    ck('N-04b', '测算全表:前端接线/导入入口不受影响/4.49自查', False, 'EXC %s' % e)
+
+try:
+    # N-05: 同一张表混用「数量在仓库名列 / 相邻调拨数量列」时每行自动回退，不丢格
+    js_n05 = (
+        "var demand=[{sku:'S1',demand_qty:10},{sku:'S2',demand_qty:10}];"
+        "var stock=[{sku:'S1',warehouse_code:'WH-A',available_qty:20},{sku:'S2',warehouse_code:'WH-A',available_qty:20}];"
+        "var model=A.buildBoardModel(demand,[],stock,A.buildSpecialMap([]),{S1:{unit_volume_m3:1},S2:{unit_volume_m3:1}});"
+        "var rows=[['SKU','WH-A','调拨数量'],['S1',5,''],['S2','',7]];"
+        "var r=A.parseOfflineBoardRows(rows,model);"
+        "console.log(JSON.stringify({draft:r.draft,rep:r.report}));"
+    )
+    r = run_node(js_n05)
+    ok = (r['draft'].get('S1', {}).get('WH-A') == 5 and r['draft'].get('S2', {}).get('WH-A') == 7
+          and r['rep']['cells'] == 2 and r['rep']['unknownWarehouses'] == []
+          and 'function pickQty' in (BASE / 'static' / 'alloc_adapter.js').read_text(encoding='utf-8')
+          and 'function pickQty' in (BASE / 'ecs_step4_update.sh').read_text(encoding='utf-8'))
+    ck('N-05', '宽表:数量列混用逐行回退/不丢格/4.49自查', ok,
+       {'draft': r['draft'], 'cells': r['rep']['cells']})
+except Exception as e:
+    ck('N-05', '宽表:数量列混用逐行回退/不丢格/4.49自查', False, 'EXC %s' % e)
+
+# =====================================================================
 print('=' * 78)
 print('汇总: PASS %d / FAIL %d  (合计 %d 条断言)' % (len(passes), len(fails), len(passes) + len(fails)))
 if fails:

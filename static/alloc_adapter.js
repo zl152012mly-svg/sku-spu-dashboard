@@ -961,7 +961,14 @@
   //   单格超可调拨上限（原始库存−硬底5）保留数量并报告，由看板标红阻断重算（用户 2026-12-17 拍板）；
   //   合计超需求保留并报告（看板标红但允许继续）。
   // 返回 { draft, report }；draft 可直接作为看板草稿。
-  function parseOfflineBoardRows(rows, board) {
+  // 线下凑车表解析（2026-12-18 修复宽表）：支持两种版式
+  //   · 宽表(表头带仓库名)：第1列表头 SKU，之后每仓 2 列 —— 表头写仓库名(编码/名称)，
+  //     相邻列可写「调拨数量」标签；数据行第1列 SKU，数量写在仓库名列或其相邻「调拨数量」列。
+  //     （用户实际表：仓库名 KH-Houston-4PX / KH-LA-DcSelf / KH-LA-GC31 写在表头，
+  //       数量写在同名列，右侧「调拨数量」列仅作标签且数据为空）
+  //   · 行式(旧口径)：表头只写「仓库1/调拨数量」等泛称，数据行每行「仓库 + 调拨数量」成对列。
+  function parseOfflineBoardRows(rows, board, opts) {
+    opts = opts || {};
     var rowByKey = {}, rowBySku = {};
     ((board && board.rows) || []).forEach(function (r) {
       rowBySku[r.sku] = r; rowByKey[skuKey(r.sku)] = r;
@@ -981,7 +988,8 @@
     var report = {
       dataRows: 0, matchedRows: 0, cells: 0, zeroIgnored: 0, duplicateCells: 0,
       unknownSkus: [], unknownWarehouses: [], noStockCells: [], lockedCells: [],
-      invalidCells: [], overStockCells: [], overDemandSkus: []
+      invalidCells: [], overStockCells: [], overDemandSkus: [],
+      layout: 'pair', warehouseCols: 0, knownWarehouses: (board && board.warehouses) || []
     };
     var draft = {};
     function toQty(v) {
@@ -991,26 +999,108 @@
       var x = parseFloat(s);
       return isFinite(x) ? Math.floor(x) : NaN;
     }
+    function cellText(v) { return String(v == null ? '' : v).trim(); }
+    function isQtyLabel(v) { return /^(调拨数量|调拨数|数量|件数|qty|quantity)$/i.test(cellText(v)); }
+    function isGenericWhHeader(v) {
+      return /^(仓库|仓库编码|仓库名称|warehouse|warehouse\s*code|warehouse\s*name)(编码|名称)?\d*$/i.test(cellText(v));
+    }
     function isHeaderRow(arr) {
-      var first = String(arr[0] == null ? '' : arr[0]).trim();
+      var first = cellText(arr[0]);
       if (/^(sku|sku名称|货号|货品|货品名称|商品|商品名称|产品|产品名称|品名)$/i.test(first)) return true;
       for (var i = 0; i < arr.length; i++) {
-        var s = String(arr[i] == null ? '' : arr[i]).trim();
-        if (/^(仓库|仓库编码|仓库名称|调拨数量|数量|warehouse|qty)$/i.test(s)) return true;
+        if (/^(仓库|仓库编码|仓库名称|调拨数量|数量|warehouse|qty)$/i.test(cellText(arr[i]))) return true;
       }
       return false;
     }
-    function isSummaryRow(arr) {
-      var first = String(arr[0] == null ? '' : arr[0]).trim();
-      return /^(合计|小计|总计|total)$/i.test(first);
+    function isSummaryRow(arr) { return /^(合计|小计|总计|total)$/i.test(cellText(arr[0])); }
+    function isDataRow(arr) {
+      if (!Array.isArray(arr)) return false;
+      if (!arr.some(function (c) { return cellText(c) !== ''; })) return false;
+      return !isHeaderRow(arr) && !isSummaryRow(arr) && cellText(arr[0]) !== '';
     }
-    (rows || []).forEach(function (arr) {
-      if (!Array.isArray(arr)) return;
-      var nonEmpty = arr.some(function (c) { return String(c == null ? '' : c).trim() !== ''; });
-      if (!nonEmpty) return;
-      if (isHeaderRow(arr) || isSummaryRow(arr)) return;
-      var rawSku = String(arr[0] == null ? '' : arr[0]).trim();
-      if (!rawSku) return;
+    function resolveWh(raw) { var k = whKey(raw); return codeKeys[k] || nameKeys[k] || ''; }
+    var src = (rows || []).filter(Array.isArray);
+    // 1) 找「表头带仓库名」的宽表（最多看前 12 行；仓库名须能识别或至少是文本而非纯数字/泛称）
+    var hdr = null;
+    for (var hi = 0; hi < Math.min(src.length, 12); hi++) {
+      var harr = src[hi];
+      var looksHeader = /^(sku|sku名称|货号|货品|货品名称|商品|商品名称|产品|产品名称|品名)$/i.test(cellText(harr[0]))
+        || harr.some(function (c) { return isQtyLabel(c); });
+      if (!looksHeader) continue;
+      var cols = [];
+      for (var j = 1; j < harr.length; j++) {
+        var s = cellText(harr[j]);
+        if (!s || isQtyLabel(s) || isGenericWhHeader(s) || /^\d+(\.\d+)?$/.test(s)) continue;
+        cols.push({ idx: j, raw: s, wh: resolveWh(s) });
+      }
+      if (cols.length) { hdr = { row: hi, cols: cols }; break; }
+    }
+    // 2) 每个仓库列自动定位「数量列」：优先看同列，其次看右侧非仓库列（通常是「调拨数量」列）
+    if (hdr) {
+      var dataRows = src.filter(isDataRow);
+      var whColSet = {};
+      hdr.cols.forEach(function (c) { whColSet[c.idx] = 1; });
+      hdr.cols.forEach(function (c) {
+        var cand = [c.idx];
+        if (!whColSet[c.idx + 1]) cand.push(c.idx + 1);
+        var best = cand[0], bestN = -1;
+        cand.forEach(function (ci) {
+          var n = 0;
+          dataRows.forEach(function (arr) {
+            var q = toQty(arr[ci]);
+            if (cellText(arr[ci]) !== '' && isFinite(q) && q > 0) n++;
+          });
+          if (n > bestN) { best = ci; bestN = n; }
+        });
+        c.qtyIdx = best;
+        c.qtyCands = cand;
+      });
+      report.layout = 'header';
+      report.warehouseCols = hdr.cols.length;
+    }
+    // 3) 单元格校验/落草稿（两种版式共用）
+    function addCell(sku, r, whRaw, qtyRaw, resolved) {
+      var disp = String(whRaw == null ? '' : whRaw).replace(/\s+/g, ' ').trim();
+      var qtyText = cellText(qtyRaw);
+      var qty = toQty(qtyRaw);
+      // 宽表每个仓库列都会走一次；空白数量格不算「忽略 0 数量」，避免报告数字虚高
+      if (qtyText === '' && report.layout === 'header') return;
+      if (!disp) {
+        if (qtyText !== '' && qty > 0) report.invalidCells.push({ sku: sku, wh: '', raw: qtyText, why: '有数量但仓库为空' });
+        return;
+      }
+      if (!isFinite(qty)) {
+        if (qtyText !== '') report.invalidCells.push({ sku: sku, wh: disp, raw: qtyText, why: '数量不是数字' });
+        return;
+      }
+      if (qty <= 0) { report.zeroIgnored++; return; }
+      var wh = resolved || resolveWh(disp);
+      if (!wh) {
+        if (report.unknownWarehouses.indexOf(disp) < 0) report.unknownWarehouses.push(disp);
+        return;
+      }
+      var hasStock = Object.prototype.hasOwnProperty.call(r.stock || {}, wh) && num(r.stock[wh]) > 0;
+      if (!hasStock) { report.noStockCells.push({ sku: sku, wh: wh, qty: qty }); return; }
+      if (r.allow_keys && !r.allow_keys[whKey(wh)]) { report.lockedCells.push({ sku: sku, wh: wh, qty: qty }); return; }
+      if (!draft[sku]) draft[sku] = {};
+      if (draft[sku][wh] !== undefined) report.duplicateCells++;
+      draft[sku][wh] = num(draft[sku][wh]) + qty;
+      report.cells++;
+    }
+    // 每行先取全局判定的数量列，为空/0 时回退到另一个候选列（兼容同一张表里混用两种列位）
+    function pickQty(arr, c) {
+      var order = [c.qtyIdx];
+      (c.qtyCands || []).forEach(function (ci) { if (ci !== c.qtyIdx) order.push(ci); });
+      for (var k = 0; k < order.length; k++) {
+        var v = arr[order[k]], q = toQty(v);
+        if (cellText(v) !== '' && isFinite(q) && q > 0) return v;
+      }
+      return arr[c.qtyIdx];
+    }
+    src.forEach(function (arr, ri) {
+      if (hdr && ri === hdr.row) return;
+      if (!isDataRow(arr)) return;
+      var rawSku = cellText(arr[0]);
       report.dataRows++;
       var r = rowBySku[rawSku] || rowByKey[skuKey(rawSku)];
       if (!r) {
@@ -1019,33 +1109,10 @@
       }
       report.matchedRows++;
       var sku = r.sku;
-      for (var i = 1; i < arr.length; i += 2) {
-        var whRaw = String(arr[i] == null ? '' : arr[i]).trim();
-        var qtyRaw = arr[i + 1];
-        var qtyText = String(qtyRaw == null ? '' : qtyRaw).trim();
-        var qty = toQty(qtyRaw);
-        if (!whRaw) {
-          if (qtyText !== '' && qty > 0) report.invalidCells.push({ sku: sku, wh: '', raw: qtyText, why: '有数量但仓库为空' });
-          continue;
-        }
-        if (!isFinite(qty)) {
-          if (qtyText !== '') report.invalidCells.push({ sku: sku, wh: whRaw, raw: qtyText, why: '数量不是数字' });
-          continue;
-        }
-        if (qty <= 0) { report.zeroIgnored++; continue; }
-        var key = whKey(whRaw);
-        var wh = codeKeys[key] || nameKeys[key] || '';
-        if (!wh) {
-          if (report.unknownWarehouses.indexOf(whRaw) < 0) report.unknownWarehouses.push(whRaw);
-          continue;
-        }
-        var hasStock = Object.prototype.hasOwnProperty.call(r.stock || {}, wh) && num(r.stock[wh]) > 0;
-        if (!hasStock) { report.noStockCells.push({ sku: sku, wh: wh, qty: qty }); continue; }
-        if (r.allow_keys && !r.allow_keys[whKey(wh)]) { report.lockedCells.push({ sku: sku, wh: wh, qty: qty }); continue; }
-        if (!draft[sku]) draft[sku] = {};
-        if (draft[sku][wh] !== undefined) report.duplicateCells++;
-        draft[sku][wh] = num(draft[sku][wh]) + qty;
-        report.cells++;
+      if (hdr) {
+        hdr.cols.forEach(function (c) { addCell(sku, r, c.raw, pickQty(arr, c), c.wh); });
+      } else {
+        for (var i = 1; i < arr.length; i += 2) addCell(sku, r, arr[i], arr[i + 1], '');
       }
     });
     // 单格超可调拨上限：按「累加后的格子数量」报告（与看板判红同口径，含重复行累加）
@@ -1058,11 +1125,14 @@
       });
     });
     // 合计超需求（与看板同口径：超了允许继续，只标红）
-    var sum = boardSummary(board, draft);
-    ((board && board.rows) || []).forEach(function (r) {
-      var s = sum.rows[r.sku];
-      if (s && s.excess > 0) report.overDemandSkus.push({ sku: r.sku, demand: s.demand, alloc: s.alloc, excess: s.excess });
-    });
+    // 2026-12-18: 测算入口覆盖整张线下表时，非需求 SKU 的需求量为 0，跳过这项（否则全是「超需求」噪声）
+    if (!opts.skipOverDemand) {
+      var sum = boardSummary(board, draft);
+      ((board && board.rows) || []).forEach(function (r) {
+        var s = sum.rows[r.sku];
+        if (s && s.excess > 0) report.overDemandSkus.push({ sku: r.sku, demand: s.demand, alloc: s.alloc, excess: s.excess });
+      });
+    }
     return { draft: draft, report: report };
   }
 

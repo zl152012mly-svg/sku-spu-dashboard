@@ -963,6 +963,25 @@ M8=$(count_in "$APP/static/alloc_app.js" "A.estimateOfflineBookCars(parsed.draft
 [ "$M8" -ge 1 ] && ok "导入解析→账面测算链路已接线" || bad "测算链路未接线"
 echo "  提示: 两个入口同一份线下表——「导入线下凑车表」=按当前逻辑替换看板并自动重算；「测算线下账面体积m³」=只按账面体积模拟装车(≤88拆车/≥75达标)，出每仓每车账面体积报告+可导出，不改当前方案。"
 
+say "4.49 线下凑车表宽表兼容（仓库名写在表头，2026-12-18）"
+N1=$(count_in "$APP/static/alloc_adapter.js" "report.layout = 'header'")
+N2=$(count_in "$APP/static/alloc_adapter.js" "c.qtyIdx = best")
+N3=$(count_in "$APP/static/alloc_adapter.js" "function isGenericWhHeader")
+N4=$(count_in "$APP/static/alloc_app.js" "function importLayoutNote")
+N5=$(count_in "$APP/static/alloc_app.js" "当前可用仓库编码")
+N6=$(count_in "$APP/alloc_app/index.html" "宽表（推荐")
+N7=$(count_in "$APP/static/alloc_adapter.js" "opts.skipOverDemand")
+N8=$(count_in "$APP/static/alloc_app.js" "function buildMeasureModel")
+N9=$(count_in "$APP/static/alloc_app.js" "skuScope: built.scope")
+NA=$(count_in "$APP/static/alloc_adapter.js" "function pickQty")
+[ "$N1" -ge 1 ] && [ "$N3" -ge 1 ] && ok "宽表(表头仓库名)识别已部署" || bad "宽表识别缺失"
+[ "$N2" -ge 1 ] && ok "数量列自动定位(同列/相邻调拨数量列)已部署" || bad "数量列定位缺失"
+[ "$N4" -ge 1 ] && [ "$N5" -ge 1 ] && ok "识别格式提示+可用仓库编码诊断已部署" || bad "格式/仓库诊断缺失"
+[ "$N6" -ge 1 ] && ok "页面格式说明已更新(两种版式)" || bad "格式说明未更新"
+[ "$N7" -ge 1 ] && [ "$N8" -ge 1 ] && [ "$N9" -ge 1 ] && ok "测算覆盖整张线下表(额外SKU取尺寸表体积)已部署" || bad "测算全表口径缺失"
+[ "$NA" -ge 1 ] && ok "每行数量列回退(混用两种列位)已部署" || bad "数量列回退缺失"
+echo "  提示: 线下表若为「仓库名写在表头」的宽表，数量写在仓库名列或相邻「调拨数量」列均可自动识别；行式(每行仓库+数量)仍兼容。测算入口覆盖整张表，导入入口仍只写需求SKU看板。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"
