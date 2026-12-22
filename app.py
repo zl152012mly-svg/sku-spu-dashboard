@@ -152,6 +152,8 @@ _ASSET_FILES = (
     'static/loadcalc_worker.js',
     'static/alloc_adapter.js',
     'static/alloc_app.js',
+    # 日常待办模块（第 7 模块）
+    'todo_app/index.html',
 )
 
 
@@ -225,6 +227,20 @@ except Exception as _al_e:  # 子系统异常不得拖垮主站
     ALLOC_IMPORT_ERROR = '%s: %s' % (type(_al_e).__name__, _al_e)
     print('[app] 调拨凑车模块注册失败：%s' % ALLOC_IMPORT_ERROR)
     print(_al_tb.format_exc()[-1200:])
+
+
+# ---------- 日常待办模块：蓝图挂载 /todo（第 7 模块；所有登录账号可用） ----------
+try:
+    from todo_routes import bp as todo_bp
+    app.register_blueprint(todo_bp)
+    TODO_ENABLED = True
+    TODO_IMPORT_ERROR = None
+except Exception as _td_e:  # 子系统异常不得拖垮主站
+    import traceback as _td_tb
+    TODO_ENABLED = False
+    TODO_IMPORT_ERROR = '%s: %s' % (type(_td_e).__name__, _td_e)
+    print('[app] 日常待办模块注册失败：%s' % TODO_IMPORT_ERROR)
+    print(_td_tb.format_exc()[-1200:])
 
 
 @app.errorhandler(Exception)
@@ -988,7 +1004,8 @@ def console():
     # 外壳只有几 KB，强制不缓存：避免部署后用户还拿着旧版导航/postMessage 协议，
     # 造成「左侧高亮与 iframe 内容不一致」。模块页自身仍走 ?v={{ ASSET_VER }} 缓存。
     resp = app.response_class(render_template(
-        'console_index.html', is_admin=auth.current_role() == 'admin'))
+        'console_index.html', is_admin=auth.current_role() == 'admin',
+        user_name=auth.current_user()))
     resp.headers['Cache-Control'] = 'no-store'
     return resp
 

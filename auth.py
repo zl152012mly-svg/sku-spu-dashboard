@@ -118,19 +118,50 @@ def check_request_auth():
     return current_role() is not None
 
 
-def attempt_login(password):
-    """校验口令，返回角色字符串或 None。
+def attempt_login_identity(password):
+    """校验口令，返回 {'role': 'admin'|'sub', 'user': 显示名} 或 None。
 
-    管理员 = ACCESS_PASSWORD / NEW_ARRIVAL_ADMIN_PWD；
-    子账号 = env SUB_ACCOUNTS 或云端文件 accounts.json 中的任一密码（按密码匹配）。
-    文件账号由「系统设置」界面管理，保存后立即生效，无需重启。
+    管理员 = ACCESS_PASSWORD / NEW_ARRIVAL_ADMIN_PWD（显示名固定「管理员」）；
+    子账号 = env SUB_ACCOUNTS 或云端文件 accounts.json 中的任一密码（按密码匹配，显示名=账号名）。
     """
     if password == ACCESS_PASSWORD or password == NEW_ARRIVAL_ADMIN_PWD:
-        return 'admin'
+        return {'role': 'admin', 'user': '管理员'}
     for _user, pwd in load_accounts().items():
-        if password == pwd:
-            return 'sub'
+        if pwd and password == pwd:
+            return {'role': 'sub', 'user': _user}
     return None
+
+
+def attempt_login(password):
+    """校验口令，返回角色字符串或 None（兼容旧调用）。"""
+    ident = attempt_login_identity(password)
+    return ident['role'] if ident else None
+
+
+def current_role():
+    """当前请求角色：session 优先；否则合法 X-Auth-Token 视为 admin（兼容旧前端）。"""
+    r = session.get('role')
+    if r:
+        return r
+    if request.headers.get('X-Auth-Token', '') == AUTH_TOKEN:
+        return 'admin'
+    return None
+
+
+def current_user():
+    """当前登录者显示名（日常待办「个人待办」归属用）。
+
+    session['user'] 由登录接口写入；旧 session / 只带 X-Auth-Token 的请求回退到角色默认名。
+    """
+    u = session.get('user')
+    if u:
+        return u
+    r = current_role()
+    if r == 'admin':
+        return '管理员'
+    if r == 'sub':
+        return '运营'
+    return ''
 
 
 def role_required(role):
@@ -167,6 +198,7 @@ def init_app(app):
         # 这里在鉴权通过时顺手把角色写进 session，使后续页面跳转也带得上登录态。
         if not session.get('role') and request.headers.get('X-Auth-Token', '') == AUTH_TOKEN:
             session['role'] = 'admin'
+            session['user'] = '管理员'
             session.permanent = True
         # 白名单：登录/探测/登出本身无需已登录态（它们是「未登录」时唯一能调的接口）
         if p in ('/api/login', '/api/ping', '/logout'):
@@ -192,16 +224,18 @@ def init_app(app):
 
     @app.route('/api/login', methods=['POST'])
     def auth_login():
-        """校验访问口令，通过则写 session['role'] 并返回 auth token。body: {password}"""
+        """校验访问口令，通过则写 session['role']/session['user'] 并返回 auth token。body: {password}"""
         body = request.get_json(force=True, silent=True) or {}
         pwd = str(body.get('password', ''))
-        role = attempt_login(pwd)
-        if not role:
+        ident = attempt_login_identity(pwd)
+        if not ident:
             return jsonify({'ok': False, 'msg': '口令错误'}), 401
-        session['role'] = role
+        session['role'] = ident['role']
+        session['user'] = ident['user']
         # 不设 permanent: session cookie 随浏览器关闭失效 → 每次重新打开浏览器都需登录
         # (退出登录 /logout 会立即清空; 同一浏览器会话内页面间跳转保持登录态)
-        return jsonify({'ok': True, 'token': AUTH_TOKEN, 'role': role})
+        return jsonify({'ok': True, 'token': AUTH_TOKEN, 'role': ident['role'],
+                        'user': ident['user']})
 
     @app.route('/logout')
     def auth_logout():

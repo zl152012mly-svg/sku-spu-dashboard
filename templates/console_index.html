@@ -48,6 +48,9 @@
       <div class="s">数据运营工作台</div>
     </div>
     <div class="nav-menu" id="navMenu">
+      <div class="nav-item" data-view="todo" data-src="/todo/?embed=1&v={{ ASSET_VER }}" onclick="go(this)">
+        <span class="ico">📝</span><span>日常待办</span>
+      </div>
       {% if is_admin %}
       <div class="nav-item active" data-view="clean" data-src="/clean?embed=1&v={{ ASSET_VER }}" onclick="go(this)">
         <span class="ico">🧹</span><span>SKU&SPU数据清洗</span>
@@ -72,7 +75,7 @@
       {% endif %}
     </div>
     <div class="nav-foot">
-      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">当前身份：{{ '管理员' if is_admin else '运营' }}</div>
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">当前身份：{{ '管理员' if is_admin else (user_name|default('运营', true)) }}</div>
       <button onclick="doLogout()">退出登录</button>
     </div>
   </div>
@@ -94,7 +97,7 @@ var pendingSrc = '', navStart = 0, slowTimer = null, hideTimer = null;
 var frameMap = {};               // view -> iframe；创建后一直保活，切走不销毁
 var activeView = frame ? (frame.getAttribute('data-initial-view') || '') : '';
 if (frame && activeView) {
-  frame.setAttribute('data-view', activeView);   // 运行时补齐，模板文本里仍有 6 个导航 data-view（含 admin-only 的 alloc）
+  frame.setAttribute('data-view', activeView);   // 运行时补齐，模板文本里仍有 7 个导航 data-view（含 todo 与 admin-only 的 alloc）
   frame.setAttribute('data-src', frame.getAttribute('src') || '');
   frameMap[activeView] = frame;
 }

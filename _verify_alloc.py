@@ -354,7 +354,8 @@ except Exception as e:
     ck('A-13', '载重硬校验超重放行=0', False, 'EXC %s' % e)
 
 # ---------------------------------------------------------------------
-# A-14 ASSET_VER 12 文件 raw md5 复算一致 + 引擎对拍内核零改痕迹
+# A-14 ASSET_VER 文件 raw md5 复算一致 + 引擎对拍内核零改痕迹
+# （2026-12-22 新增日常待办模块 todo_app/index.html，版本号文件数 12 → 13）
 # ---------------------------------------------------------------------
 try:
     import app as main_app
@@ -368,7 +369,7 @@ try:
                       h.hexdigest()[:8])
     n_asset = len(files)
     n_alloc = len([x for x in files if 'alloc' in x or 'loadcalc' in x])
-    md5_ok = (n_asset == 12 and n_alloc == 5 and want == main_app.ASSET_VER)
+    md5_ok = (n_asset == 13 and n_alloc == 5 and want == main_app.ASSET_VER)
     # 团长裁定③：admin GET /alloc/ 必须 200、body 不含 '{{ ASSET_VER }}' 字面量、含真实版本号
     import auth
     page_client = main_app.app.test_client()
@@ -378,7 +379,7 @@ try:
                 and '{{ ASSET_VER }}' not in text
                 and main_app.ASSET_VER in text)
     ok = md5_ok and jinja_ok
-    ck('A-14', 'ASSET_VER 12文件raw复算一致', ok,
+    ck('A-14', 'ASSET_VER 13文件raw复算一致', ok,
        {'fileCount': n_asset, 'allocFiles': n_alloc,
         'want': want, 'got': main_app.ASSET_VER,
         'pageStatus': page.status_code, 'jinjaRendered': '{{ ASSET_VER }}' not in text,

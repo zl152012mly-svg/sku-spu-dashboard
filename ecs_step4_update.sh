@@ -49,7 +49,7 @@ done
 systemctl list-units --type=service --all --no-pager 2>/dev/null | grep -iE 'new|arrival|na\.service' | head -5
 
 say "1. 拉取最新代码"
-mkdir -p "$APP/na" "$APP/templates" "$APP/static/libs" "$APP/redline_app" "$APP/alloc_app"
+mkdir -p "$APP/na" "$APP/templates" "$APP/static/libs" "$APP/redline_app" "$APP/alloc_app" "$APP/todo_app"
 pull() {  # $1=目标相对路径  $2=GitHub 路径
   if curl -fsSL -o "$APP/$1" "$B/$2"; then
     sz=$(stat -c%s "$APP/$1" 2>/dev/null || echo '?')
@@ -80,6 +80,9 @@ pull static/loadcalc_engine.js static/loadcalc_engine.js       # 2026-12-16 第6
 pull static/loadcalc_worker.js static/loadcalc_worker.js       # 2026-12-16 第6模块: Web Worker
 pull static/alloc_adapter.js static/alloc_adapter.js           # 2026-12-16 第6模块: 口径适配层
 pull static/alloc_app.js     static/alloc_app.js              # 2026-12-16 第6模块: 页面/导出
+pull todo_routes.py          todo_routes.py                   # 2026-12-22 第7模块: 日常待办蓝图（所有登录账号可用）
+pull todo_app/index.html     todo_app/index.html              # 2026-12-22 第7模块: 日常待办单页
+pull todo_notify.py          todo_notify.py                   # 2026-12-22 第7模块: 企微到期提醒脚本（cron 每10分钟检查）
 pull storage.py              storage.py                       # 2026-11-09 首屏提速: OSS Bucket 按线程复用
 pull redline_routes.py       redline_routes.py                 # 2026-11-09 阶段0: 导出兜底链接强制本地化
 pull redline_store.py        redline_store.py                  # 2026-11-09 首屏提速: 轻量 meta 对象分离
@@ -132,7 +135,7 @@ G3=$(count_in "$APP/templates/na_index.html" "ddlNotifyCard")
 [ "$G3" -ge 1 ] && ok "系统设置页已含「DDL 到期提醒设置」卡" || bad "na_index.html 缺少设置卡"
 G4=$(grep -F -o 'v={{ ASSET_VER }}' "$APP/templates/console_index.html" 2>/dev/null | wc -l | tr -d ' ')
 G4=${G4:-0}
-[ "$G4" -ge 7 ] && ok "工作台 iframe 版本号已改为 ASSET_VER 注入（模板 $G4 处；含第6项 alloc 入口）" || warn "console_index.html 版本号异常 ($G4 处 ASSET_VER，期望 ≥7)，可能是旧版文件"
+[ "$G4" -ge 8 ] && ok "工作台 iframe 版本号已改为 ASSET_VER 注入（模板 $G4 处；含第6项 alloc + 第7项 todo 入口）" || warn "console_index.html 版本号异常 ($G4 处 ASSET_VER，期望 ≥8)，可能是旧版文件"
 G5=$(count_in "$APP/ddl_notify.py" "def is_workday")
 [ "$G5" -ge 1 ] && ok "ddl_notify.py 已含工作日判断（非工作日静默 / 顺延补发）" || bad "ddl_notify.py 缺少 is_workday，节假日仍会照常发消息"
 G6=$(count_in "$APP/ddl_notify.py" "def group_mentions")
@@ -981,6 +984,37 @@ NA=$(count_in "$APP/static/alloc_adapter.js" "function pickQty")
 [ "$N7" -ge 1 ] && [ "$N8" -ge 1 ] && [ "$N9" -ge 1 ] && ok "测算覆盖整张线下表(额外SKU取尺寸表体积)已部署" || bad "测算全表口径缺失"
 [ "$NA" -ge 1 ] && ok "每行数量列回退(混用两种列位)已部署" || bad "数量列回退缺失"
 echo "  提示: 线下表若为「仓库名写在表头」的宽表，数量写在仓库名列或相邻「调拨数量」列均可自动识别；行式(每行仓库+数量)仍兼容。测算入口覆盖整张表，导入入口仍只写需求SKU看板。"
+
+say "4.50 日常待办模块（第7模块，所有登录账号可用，2026-12-22）"
+T1=$(count_in "$APP/todo_routes.py" "url_prefix='/todo'")
+T2=$(count_in "$APP/todo_routes.py" "def _visible")
+T3=$(count_in "$APP/todo_app/index.html" "日常待办")
+T4=$(count_in "$APP/todo_app/index.html" "投广规划")
+T5=$(count_in "$APP/todo_app/index.html" "跟进备注")
+T6=$(count_in "$APP/templates/console_index.html" 'data-view="todo"')
+T7=$(count_in "$APP/auth.py" "def current_user")
+T8=$(count_in "$APP/app.py" "todo_routes")
+T9=$(count_in "$APP/todo_notify.py" "def build_message")
+TA=$(count_in "$APP/app.py" "'todo_app/index.html'")
+TV1=$(count_in "$APP/todo_app/index.html" 'id="viewSwitch"')
+TV2=$(count_in "$APP/todo_app/index.html" 'function renderBoard')
+TV3=$(count_in "$APP/todo_app/index.html" 'function renderTimeline')
+TV4=$(count_in "$APP/todo_app/index.html" 'data-view="timeline"')
+[ "$T1" -ge 1 ] && [ "$T2" -ge 1 ] && ok "待办蓝图已挂载 /todo（含个人待办可见性控制）" || bad "todo_routes.py 未部署"
+[ "$T3" -ge 1 ] && [ "$T4" -ge 1 ] && [ "$T5" -ge 1 ] && ok "待办页面已部署（三类×工作内容/跟进备注）" || bad "todo_app/index.html 未部署"
+[ "$TV1" -ge 1 ] && [ "$TV2" -ge 1 ] && [ "$TV3" -ge 1 ] && [ "$TV4" -ge 1 ] && ok "待办三种视图（列表/看板/时间轴）已部署" || bad "待办视图切换缺失（todo_app/index.html 未拉到新版?）"
+[ "$T6" -ge 1 ] && ok "工作台左侧已加「日常待办」入口（所有登录账号可见）" || bad "console 待办入口缺失"
+[ "$T7" -ge 1 ] && [ "$T8" -ge 1 ] && [ "$TA" -ge 1 ] && ok "身份(user)+蓝图注册+版本号清单已更新" || bad "待办接线缺失(app.py/auth.py 未拉到新版?)"
+[ "$T9" -ge 1 ] && ok "企微提醒脚本 todo_notify.py 已部署" || bad "todo_notify.py 未部署"
+# 定时任务：每 10 分钟检查一次（脚本内部按页面「提醒设置」的时间窗口+当天去重；幂等写入）
+if command -v crontab >/dev/null 2>&1; then
+  ( crontab -l 2>/dev/null | grep -v 'todo_notify.py' ; echo '*/10 * * * * cd /opt/sku-spu && /usr/bin/python3 todo_notify.py >> /var/log/todo_notify.log 2>&1' ) | crontab - 2>/dev/null \
+    && ok "已确保待办提醒 crontab（每10分钟检查；实际发送时间以页面「提醒设置」为准）" \
+    || warn "crontab 写入失败，请手动执行：*/10 * * * * cd /opt/sku-spu && /usr/bin/python3 todo_notify.py >> /var/log/todo_notify.log 2>&1"
+else
+  warn "未找到 crontab 命令；如需企微提醒请手动配置：*/10 * * * * cd /opt/sku-spu && /usr/bin/python3 todo_notify.py >> /var/log/todo_notify.log 2>&1"
+fi
+echo "  提示: 工作台左侧「📝 日常待办」所有登录账号可见；页面默认「列表」视图，顶部可切「看板 / 时间轴」（记住上次选择）；个人待办仅创建人可见；企微到期提醒在页面右上「提醒设置」(仅管理员) 里填群机器人 Webhook。"
 
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then

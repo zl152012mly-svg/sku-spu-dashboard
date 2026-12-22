@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>日常待办 · 数据运营工作台</title>
+<link rel="stylesheet" href="/static/style.css?v={{ ASSET_VER }}">
+<style>
+/* 日常待办模块局部样式（不改动全局 style.css） */
+.todo-wrap{max-width:1380px;margin:0 auto;padding:18px 22px 70px;color:#1e293b;font-size:14px;line-height:1.55}
+.todo-wrap h2{margin:0 0 2px;font-size:20px}
+.todo-wrap .sub{color:#64748b;font-size:12px}
+.todo-head{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px}
+.todo-head-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.todo-head-act .who{font-size:12px;color:#475569;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:4px 12px}
+.todo-wrap .btn{border-radius:7px;padding:7px 14px;font-size:13px;cursor:pointer;font-weight:600}
+.todo-wrap .btn.sm{padding:4px 10px;font-size:12px;border-radius:6px}
+.todo-wrap .btn.xs{padding:2px 8px;font-size:12px;border-radius:5px}
+.todo-wrap .btn.danger-ghost{background:#fff;border:1px solid #fecaca;color:#dc2626}
+.todo-wrap .btn.danger-ghost:hover{background:#fef2f2}
+
+/* 统计卡片 */
+.stat-row{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch;margin:10px 0 12px}
+.stat{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 16px;min-width:86px;text-align:center;cursor:pointer;transition:.12s}
+.stat:hover{border-color:#93c5fd;box-shadow:0 2px 8px rgba(37,99,235,.08)}
+.stat .sn{font-size:22px;font-weight:700;line-height:1.2}
+.stat .sl{font-size:11px;color:#64748b;margin-top:2px}
+.stat.st-doing .sn{color:#2563eb}.stat.st-todo .sn{color:#475569}.stat.st-done .sn{color:#16a34a}.stat.st-over{border-color:#fecaca;background:#fef2f2}.stat.st-over .sn{color:#dc2626}
+.stat.small{min-width:78px;cursor:default;background:#f8fafc}
+.stat.small .sn{font-size:16px;color:#334155}
+.stat-line{height:1px;width:1px;background:#e2e8f0;align-self:stretch}
+
+/* 筛选栏 */
+.filter-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.filter-bar input,.filter-bar select{border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;font-size:13px;color:#1e293b;background:#fff}
+.filter-bar input#q{min-width:230px;flex:1;max-width:330px}
+.filter-bar .date-range{display:flex;align-items:center;gap:4px;font-size:12px;color:#475569}
+.filter-bar .date-range input{padding:4px 6px}
+.filter-bar .flt-count{margin-left:auto;font-size:12px;color:#64748b}
+
+/* 列表 */
+.todo-table-wrap{background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:auto}
+.todo-table{width:100%;border-collapse:collapse;font-size:13px;min-width:1020px}
+.todo-table th,.todo-table td{border-bottom:1px solid #eef2f7;padding:9px 10px;text-align:left;vertical-align:top}
+.todo-table thead th{background:#f8fafc;color:#475569;font-size:12px;font-weight:600;white-space:nowrap;position:sticky;top:0;z-index:1}
+.todo-table tbody tr:hover{background:#f8fbff}
+.todo-table tr.row-done td{background:#fafafa;color:#94a3b8}
+.todo-table tr.row-done .tt{text-decoration:line-through;color:#94a3b8;font-weight:500}
+.todo-table tr.row-overdue td:first-child{box-shadow:inset 3px 0 0 #dc2626}
+.todo-table .col-title{min-width:260px;max-width:460px}
+.todo-table .tt{font-weight:600;color:#0f172a;word-break:break-word;white-space:pre-wrap}
+.todo-table .tn{font-size:12px;color:#64748b;margin-top:3px;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.todo-table .muted{color:#94a3b8}
+.todo-table .col-due{white-space:nowrap}
+.todo-table .col-owner{white-space:nowrap;font-size:12px;color:#475569}
+.todo-table .col-act{white-space:nowrap}
+.st-sel{border:1px solid #cbd5e1;border-radius:6px;padding:3px 6px;font-size:12px;background:#fff}
+.st-sel.st-todo{color:#475569}.st-sel.st-doing{color:#2563eb;border-color:#93c5fd;background:#eff6ff;font-weight:600}.st-sel.st-done{color:#16a34a;border-color:#86efac;background:#f0fdf4;font-weight:600}
+
+/* 徽章 */
+.tag2{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;white-space:nowrap;font-weight:600}
+.tg-cross{background:#f3e8ff;color:#6d28d9;border:1px solid #ddd6fe}
+.tg-group{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}
+.tg-personal{background:#e2e8f0;color:#475569;border:1px solid #cbd5e1}
+.wk-matter{background:#dcfce7;color:#15803d;border:1px solid #bbf7d0}
+.wk-ad_plan{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}
+.wk-price{background:#cffafe;color:#0e7490;border:1px solid #a5f3fc}
+.wk-listing{background:#e0e7ff;color:#4338ca;border:1px solid #c7d2fe}
+.due-badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:5px;margin-left:4px;font-weight:600}
+.due-badge.over{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}
+.due-badge.today{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}
+.due-badge.soon{background:#fef9c3;color:#a16207;border:1px solid #fde68a}
+.due-date.late{color:#dc2626;font-weight:700}
+.due-date.now{color:#c2410c;font-weight:700}
+.chp{display:inline-block;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:1px 8px;font-size:11px;color:#334155;margin:1px 3px 1px 0}
+
+.empty{padding:36px 20px;text-align:center;color:#64748b;background:#fff;border:1px dashed #cbd5e1;border-radius:10px;margin-top:8px}
+.empty b{color:#334155}
+
+/* 视图切换（列表 / 看板 / 时间轴） */
+.view-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 10px}
+.view-switch{display:inline-flex;background:#fff;border:1px solid #e2e8f0;border-radius:9px;padding:3px;gap:2px}
+.vs-btn{border:none;background:none;border-radius:7px;padding:5px 14px;font-size:12.5px;font-weight:600;color:#475569;cursor:pointer;font-family:inherit}
+.vs-btn:hover{color:#2563eb}
+.vs-btn.on{background:#2563eb;color:#fff;box-shadow:0 1px 4px rgba(37,99,235,.3)}
+.view-hint{font-size:12px;color:#94a3b8}
+
+/* 方案 B：三栏看板 */
+.bd-cols{display:grid;gap:12px;align-items:start}
+@media (max-width:900px){.bd-cols{grid-template-columns:1fr !important}}
+.bd-col{background:#eef2f7;border:1px solid #e2e8f0;border-radius:12px;padding:10px;min-height:160px}
+.bd-col-hd{display:flex;align-items:center;gap:8px;padding:2px 4px 10px}
+.bd-col-hd b{font-size:14px}
+.bd-col-hd .dot{width:9px;height:9px;border-radius:50%}
+.bd-col.cross_dept .dot{background:#8b5cf6}
+.bd-col.group .dot{background:#3b82f6}
+.bd-col.personal .dot{background:#94a3b8}
+.bd-col-hd .num{margin-left:auto;font-size:12px;color:#64748b;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:1px 9px;font-weight:600}
+.tcard{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:8px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.tcard:hover{border-color:#93c5fd;box-shadow:0 3px 10px rgba(37,99,235,.1)}
+.tcard.overdue{border-left:3px solid #dc2626}
+.tcard.done{opacity:.65}
+.tcard.done .tt{text-decoration:line-through;color:#94a3b8}
+.tcard .tt{font-size:13px;display:block;font-weight:600;color:#0f172a;word-break:break-word;white-space:pre-wrap}
+.tcard .tn{font-size:12px;color:#64748b;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tcard .tags{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+.tcard .meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed #e2e8f0}
+.tcard .meta .st-sel{margin-left:auto}
+.bd-empty{font-size:12px;color:#94a3b8;text-align:center;padding:18px 6px;border:1px dashed #cbd5e1;border-radius:9px;background:rgba(255,255,255,.5)}
+
+/* 方案 C：时间轴 */
+.tl{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:6px 18px 10px}
+.tl-day{display:flex;gap:16px;padding:12px 0;border-bottom:1px solid #eef2f7}
+.tl-day:last-child{border-bottom:none}
+.tl-date{width:96px;flex:0 0 96px;text-align:right;padding-top:2px}
+.tl-date .d{font-size:19px;font-weight:700;line-height:1.1}
+.tl-date .w{font-size:11px;color:#64748b;margin-top:3px}
+.tl-day.is-over .tl-date .d{color:#dc2626}
+.tl-day.is-today .tl-date .d{color:#c2410c}
+.tl-day.is-over .tl-date .w{color:#dc2626}
+.tl-day.is-today .tl-date .w{color:#c2410c}
+.tl-body{flex:1;min-width:0;border-left:2px solid #e2e8f0;padding-left:16px;position:relative}
+.tl-day.is-over .tl-body{border-left-color:#fca5a5}
+.tl-day.is-today .tl-body{border-left-color:#fdba74}
+.tl-body::before{content:"";position:absolute;left:-6px;top:9px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #94a3b8}
+.tl-day.is-over .tl-body::before{border-color:#dc2626}
+.tl-day.is-today .tl-body::before{border-color:#f97316}
+.titem{border:1px solid #e2e8f0;border-radius:10px;padding:9px 12px;margin-bottom:8px;background:#fff}
+.titem:last-child{margin-bottom:0}
+.titem.overdue{border-color:#fecaca;background:#fffafa}
+.titem.done{opacity:.65}
+.titem.done .tt{text-decoration:line-through;color:#94a3b8}
+.titem-top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.titem-top .tt{display:inline;font-size:13px;font-weight:600;color:#0f172a;word-break:break-word}
+.titem .tn{font-size:12px;color:#64748b;margin-top:3px}
+.titem .tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.titem .row-b{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px;padding-top:7px;border-top:1px dashed #eef2f7}
+.titem .row-b .st-sel{margin-left:auto}
+@media (max-width:620px){.tl-day{gap:10px}.tl-date{width:70px;flex:0 0 70px}.tl-date .d{font-size:16px}}
+
+/* 弹窗 */
+.modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:1000;display:flex;align-items:flex-start;justify-content:center;padding:40px 14px;overflow:auto}
+.modal-mask[hidden]{display:none}
+.modal{background:#fff;border-radius:12px;width:100%;max-width:620px;box-shadow:0 18px 50px rgba(15,23,42,.25);padding:18px 22px 20px}
+.modal h3{margin:0 0 12px;font-size:16px;display:flex;align-items:center}
+.modal h3 .x{margin-left:auto;border:none;background:none;font-size:20px;color:#94a3b8;cursor:pointer;line-height:1;padding:0 4px}
+.modal .fm{margin-bottom:12px}
+.modal .fm>label{display:block;font-size:12px;color:#475569;margin-bottom:5px;font-weight:600}
+.modal .fm>label .req{color:#dc2626}
+.modal textarea,.modal input[type=text],.modal input[type=password],.modal input[type=date],.modal input[type=time],.modal select{width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:7px;padding:8px 10px;font-size:13px;font-family:inherit;color:#1e293b;background:#fff}
+.modal textarea{resize:vertical}
+.modal .row2{display:flex;gap:12px;flex-wrap:wrap}
+.modal .row2>.fm{flex:1;min-width:170px}
+.pill-group{display:flex;gap:6px;flex-wrap:wrap}
+.pill-group label{position:relative;cursor:pointer}
+.pill-group input{position:absolute;opacity:0;pointer-events:none}
+.pill-group .pl{border:1px solid #cbd5e1;border-radius:8px;padding:5px 12px;font-size:12px;color:#475569;background:#fff;display:inline-block;font-weight:600}
+.pill-group input:checked + .pl{border-color:#2563eb;background:#eff6ff;color:#1d4ed8}
+.pill-group input:focus-visible + .pl{outline:2px solid #93c5fd}
+.modal .hint{font-size:11px;color:#94a3b8;margin-top:4px}
+.chp-box{display:flex;gap:4px;flex-wrap:wrap;min-height:26px;margin-bottom:5px}
+.chp-box .chp-rm{display:inline-flex;align-items:center;gap:4px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;border-radius:999px;padding:2px 8px;font-size:12px}
+.chp-box .chp-rm button{border:none;background:none;color:#64748b;cursor:pointer;font-size:13px;padding:0 1px;line-height:1}
+.chp-box .chp-rm button:hover{color:#dc2626}
+.chp-add{display:flex;gap:6px}
+.chp-add input{flex:1}
+.chp-quick{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.chp-quick .qp{border:1px dashed #cbd5e1;border-radius:999px;padding:1px 9px;font-size:11px;color:#475569;background:#f8fafc;cursor:pointer;font-family:inherit}
+.chp-quick .qp.on{border-style:solid;border-color:#2563eb;background:#eff6ff;color:#1d4ed8;font-weight:600}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.modal-note{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:12px;color:#475569;line-height:1.6}
+
+.todo-toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);background:#1e293b;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9999;font-size:13px;max-width:80%}
+.todo-toast.show{opacity:1}.todo-toast.ok{background:#16a34a}.todo-toast.warn{background:#d97706}.todo-toast.err{background:#dc2626}
+</style>
+</head>
+<body>
+<div class="todo-wrap">
+  <div class="todo-head">
+    <div>
+      <h2>📝 日常待办</h2>
+      <div class="sub">跨部门协同 / 组内协同 / 个人待办 · 个人待办仅自己可见 · 协同待办所有人可见</div>
+    </div>
+    <div class="todo-head-act">
+      <span class="who">👤 <b id="meName">-</b></span>
+      <button type="button" class="btn ghost" id="btnRefresh" title="重新拉取最新数据">刷新</button>
+      <button type="button" class="btn ghost" id="btnExport" title="把当前筛选结果导出成 Excel">导出 Excel</button>
+      <button type="button" class="btn ghost" id="btnNotify" hidden title="企业微信到期提醒设置">提醒设置</button>
+      <button type="button" class="btn" id="btnAdd">＋ 新增待办</button>
+    </div>
+  </div>
+
+  <div class="stat-row" id="statRow"></div>
+
+  <div class="filter-bar">
+    <input id="q" type="text" placeholder="搜索：事项 / 协同人员 / 跟进备注">
+    <select id="fType" title="待办类型">
+      <option value="">全部类型</option>
+      <option value="cross_dept">跨部门协同</option>
+      <option value="group">组内协同</option>
+      <option value="personal">个人待办</option>
+    </select>
+    <select id="fWork" title="工作内容">
+      <option value="">全部内容</option>
+      <option value="matter">事务项</option>
+      <option value="product:ad_plan">产品项 · 投广规划</option>
+      <option value="product:price">产品项 · 价格调整</option>
+      <option value="product:listing">产品项 · 上架规划</option>
+    </select>
+    <select id="fStatus" title="完成状态">
+      <option value="">全部状态</option>
+      <option value="open">未完成（未开始+跟进中）</option>
+      <option value="todo">未开始</option>
+      <option value="doing">跟进中</option>
+      <option value="done">已完成</option>
+    </select>
+    <select id="fPerson" title="协同人员"><option value="">全部协同人员</option></select>
+    <select id="fTime" title="待办时间">
+      <option value="">全部时间</option>
+      <option value="overdue">已逾期</option>
+      <option value="today">今天到期</option>
+      <option value="week">未来 7 天</option>
+      <option value="custom">自定义日期…</option>
+    </select>
+    <span class="date-range" id="dateRange" hidden>起 <input type="date" id="fFrom"> 止 <input type="date" id="fTo"></span>
+    <button type="button" class="btn ghost sm" id="btnClearFilter">清除筛选</button>
+    <span class="flt-count" id="fltCount"></span>
+  </div>
+
+  <div class="view-bar">
+    <div class="view-switch" id="viewSwitch" role="tablist" aria-label="视图切换">
+      <button type="button" class="vs-btn on" data-view="table" role="tab">列表</button>
+      <button type="button" class="vs-btn" data-view="board" role="tab">看板</button>
+      <button type="button" class="vs-btn" data-view="timeline" role="tab">时间轴</button>
+    </div>
+    <span class="view-hint" id="viewHint"></span>
+  </div>
+
+  <div id="listHost"></div>
+  <div class="empty" id="todoEmpty" hidden></div>
+</div>
+
+<!-- 新增/编辑待办弹窗 -->
+<div class="modal-mask" id="editModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editTitle">
+    <h3><span id="editTitle">新增待办</span><button type="button" class="x" id="btnEditClose">×</button></h3>
+    <div class="fm">
+      <label>待办事项 <span class="req">*</span></label>
+      <textarea id="edTitle" rows="2" maxlength="300" placeholder="要做什么？例如：跟进 XX 产品 12 月投广预算审批"></textarea>
+    </div>
+    <div class="fm">
+      <label>待办类型 <span class="req">*</span></label>
+      <div class="pill-group" id="edTypeGroup">
+        <label><input type="radio" name="edType" value="cross_dept"><span class="pl">跨部门协同</span></label>
+        <label><input type="radio" name="edType" value="group"><span class="pl">组内协同</span></label>
+        <label><input type="radio" name="edType" value="personal"><span class="pl">个人待办</span></label>
+      </div>
+      <div class="hint" id="edTypeHint">跨部门协同 / 组内协同：所有登录账号可见可编辑；个人待办：仅自己可见。</div>
+    </div>
+    <div class="row2">
+      <div class="fm">
+        <label>工作内容 <span class="req">*</span></label>
+        <select id="edKind">
+          <option value="matter">事务项</option>
+          <option value="product">产品项</option>
+        </select>
+      </div>
+      <div class="fm" id="edPtypeWrap" hidden>
+        <label>产品项细分 <span class="req">*</span></label>
+        <div class="pill-group" id="edPtypeGroup">
+          <label><input type="radio" name="edPtype" value="ad_plan"><span class="pl">投广规划</span></label>
+          <label><input type="radio" name="edPtype" value="price"><span class="pl">价格调整</span></label>
+          <label><input type="radio" name="edPtype" value="listing"><span class="pl">上架规划</span></label>
+        </div>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="fm">
+        <label>待办时间（截止日期）<span class="req">*</span></label>
+        <input type="date" id="edDue">
+      </div>
+      <div class="fm">
+        <label>是否完成跟进</label>
+        <select id="edStatus">
+          <option value="todo">未开始</option>
+          <option value="doing">跟进中</option>
+          <option value="done">已完成</option>
+        </select>
+      </div>
+    </div>
+    <div class="fm">
+      <label>协同人员</label>
+      <div class="chp-box" id="edCollabChips"></div>
+      <div class="chp-add">
+        <input type="text" id="edCollabInput" list="edUserList" placeholder="输入姓名后回车 / 点「添加」（可多个，逗号分隔）">
+        <button type="button" class="btn sm ghost" id="btnCollabAdd">添加</button>
+      </div>
+      <datalist id="edUserList"></datalist>
+      <div class="chp-quick" id="edCollabQuick"></div>
+    </div>
+    <div class="fm">
+      <label>跟进备注</label>
+      <textarea id="edNote" rows="3" maxlength="2000" placeholder="跟进进展 / 卡点 / 结论（可留空）"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="btnEditCancel">取消</button>
+      <button type="button" class="btn" id="btnEditSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 提醒设置弹窗（仅管理员） -->
+<div class="modal-mask" id="notifyModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" style="max-width:540px">
+    <h3><span>企业微信到期提醒设置</span><button type="button" class="x" id="btnNotifyClose">×</button></h3>
+    <div class="modal-note" style="margin-bottom:12px">
+      每天到点把 <b>跨部门协同 / 组内协同</b> 中「今天到期 + 已逾期」且未完成的待办，推送到企业微信<b>群机器人</b>；<b>个人待办不推送</b>（保护隐私）。<br>
+      获取 webhook：企业微信群 → 右上角「…」→ 群机器人 → 添加机器人 → 复制 Webhook 地址。
+    </div>
+    <div class="fm">
+      <label><input type="checkbox" id="ntEnabled" style="width:auto;margin-right:6px">启用每日到期提醒</label>
+    </div>
+    <div class="row2">
+      <div class="fm">
+        <label>每天提醒时间</label>
+        <input type="time" id="ntTime" value="09:30">
+      </div>
+    </div>
+    <div class="fm">
+      <label>企业微信群机器人 Webhook</label>
+      <input type="text" id="ntWebhook" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+    </div>
+    <div class="fm">
+      <label>免填说明</label>
+      <div class="hint">定时任务每 10 分钟检查一次；保存后次日生效（当天到点前保存也能发）。修改提醒时间/开关/地址后记得点「保存」。</div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="btnNotifyTest">发送测试消息</button>
+      <button type="button" class="btn ghost" id="btnNotifyCancel">取消</button>
+      <button type="button" class="btn" id="btnNotifySave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="todo-toast" id="toast"></div>
+
+<script src="/static/libs/xlsx.full.min.js?v={{ ASSET_VER }}"></script>
+<script>
+(function () {
+  'use strict';
+  var API = window.TODO_API_BASE || '/todo/api';
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+
+  var TYPE_LABEL = { cross_dept: '跨部门协同', group: '组内协同', personal: '个人待办' };
+  var TYPE_CLS = { cross_dept: 'tg-cross', group: 'tg-group', personal: 'tg-personal' };
+  var PT_LABEL = { ad_plan: '投广规划', price: '价格调整', listing: '上架规划' };
+  var ST_LABEL = { todo: '未开始', doing: '跟进中', done: '已完成' };
+
+  var state = {
+    me: { name: '', role: '' }, users: [], items: [],
+    settings: { notify: { enabled: false, time: '09:30', webhook: '' } },
+    today: '', updated_at: '',
+    view: (function () {
+      try {
+        var v = localStorage.getItem('todo_view') || 'table';
+        return (v === 'board' || v === 'timeline') ? v : 'table';
+      } catch (e) { return 'table'; }
+    })()
+  };
+  var filters = { q: '', type: '', work: '', status: '', person: '', time: '', from: '', to: '' };
+  var VIEW_HINT = {
+    table: '表格清单：字段一列对齐，适合快速扫一遍、批量改状态',
+    board: '三栏看板：按 跨部门协同 / 组内协同 / 个人待办 分栏看积压',
+    timeline: '时间轴：按截止日分组，逾期红 / 今天橙，先处理最急的'
+  };
+  var editingId = null;
+  var edCollab = [];
+  var lastLoadAt = 0;
+
+  // ---------- 基础工具 ----------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function toast(msg, kind) {
+    var el = $('#toast'); if (!el) return;
+    el.textContent = msg;
+    el.className = 'todo-toast show ' + (kind || '');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.className = 'todo-toast'; }, 2800);
+  }
+  function todayStr() {
+    if (state.today) return state.today;
+    var d = new Date();
+    var m = String(d.getMonth() + 1), dd = String(d.getDate());
+    if (m.length < 2) m = '0' + m;
+    if (dd.length < 2) dd = '0' + dd;
+    return d.getFullYear() + '-' + m + '-' + dd;
+  }
+  function parseDay(s) {
+    var p = String(s || '').split('-');
+    if (p.length !== 3) return NaN;
+    return Date.UTC(+p[0], +p[1] - 1, +p[2]);
+  }
+  function dayDiff(due, base) {
+    var a = parseDay(due), b = parseDay(base);
+    if (isNaN(a) || isNaN(b)) return NaN;
+    return Math.round((a - b) / 86400000);
+  }
+  function splitCollab(s) {
+    return String(s || '').split(/[,，、;；\/]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  function workKey(it) { return it.work_kind === 'product' ? 'product:' + (it.product_type || '') : 'matter'; }
+  function workText(it) { return it.work_kind === 'product' ? ('产品项 · ' + (PT_LABEL[it.product_type] || '未分类')) : '事务项'; }
+  function workCls(it) { return it.work_kind === 'product' ? ('wk-' + (it.product_type || 'x')) : 'wk-matter'; }
+  function isOverdue(it) { return it.status !== 'done' && !!it.due_date && dayDiff(it.due_date, todayStr()) < 0; }
+  function findItem(id) {
+    for (var i = 0; i < state.items.length; i++) { if (state.items[i].id === id) return state.items[i]; }
+    return null;
+  }
+  function getRadio(name) {
+    var el = document.querySelector('input[name="' + name + '"]:checked');
+    return el ? el.value : '';
+  }
+  function setRadio(name, val) {
+    $$('input[name="' + name + '"]').forEach(function (el) { el.checked = (el.value === val); });
+  }
+
+  // ---------- API ----------
+  function apiGet(path) {
+    return fetch(API + path, { credentials: 'same-origin' }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, msg: '服务器返回异常（' + r.status + '）' }; });
+    });
+  }
+  function apiPost(path, body) {
+    return fetch(API + path, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, msg: '服务器返回异常（' + r.status + '）' }; });
+    });
+  }
+
+  function load() {
+    apiGet('/board').then(function (d) {
+      if (!d || !d.ok) { toast((d && d.msg) || '加载失败', 'err'); return; }
+      state.me = d.me || { name: '', role: '' };
+      state.users = d.users || [];
+      state.items = d.items || [];
+      state.today = d.today || '';
+      state.settings = d.settings || state.settings;
+      state.updated_at = d.updated_at || '';
+      lastLoadAt = Date.now();
+      afterLoad();
+    }).catch(function (e) {
+      toast('加载失败：' + ((e && e.msg) || e), 'err');
+    });
+  }
+
+  function afterLoad() {
+    var nm = state.me.name || '未知';
+    var who = nm + (state.me.role === 'admin' ? '（管理员）' : '');
+    $('#meName').textContent = who;
+    $('#btnNotify').hidden = (state.me.role !== 'admin');
+    renderAll();
+  }
+
+  function applyItems(items) {
+    state.items = items || [];
+    renderAll();
+  }
+
+  function renderAll() {
+    renderStats();
+    renderPersonOptions();
+    renderList();
+  }
+
+  // ---------- 统计 ----------
+  function renderStats() {
+    var items = state.items;
+    var nAll = items.length, nTodo = 0, nDoing = 0, nDone = 0, nOver = 0;
+    var byType = { cross_dept: 0, group: 0, personal: 0 };
+    items.forEach(function (it) {
+      if (it.status === 'done') nDone++;
+      else if (it.status === 'doing') nDoing++;
+      else nTodo++;
+      if (isOverdue(it)) nOver++;
+      if (byType[it.todo_type] !== undefined) byType[it.todo_type]++;
+    });
+    var html = ''
+      + '<div class="stat" data-sf="all"><div class="sn">' + nAll + '</div><div class="sl">全部</div></div>'
+      + '<div class="stat st-todo" data-sf="todo"><div class="sn">' + nTodo + '</div><div class="sl">未开始</div></div>'
+      + '<div class="stat st-doing" data-sf="doing"><div class="sn">' + nDoing + '</div><div class="sl">跟进中</div></div>'
+      + '<div class="stat st-done" data-sf="done"><div class="sn">' + nDone + '</div><div class="sl">已完成</div></div>'
+      + '<div class="stat st-over" data-sf="overdue"><div class="sn">' + nOver + '</div><div class="sl">已逾期</div></div>'
+      + '<div class="stat-line"></div>'
+      + '<div class="stat small"><div class="sn">' + byType.cross_dept + '</div><div class="sl">跨部门协同</div></div>'
+      + '<div class="stat small"><div class="sn">' + byType.group + '</div><div class="sl">组内协同</div></div>'
+      + '<div class="stat small"><div class="sn">' + byType.personal + '</div><div class="sl">个人待办</div></div>';
+    $('#statRow').innerHTML = html;
+  }
+
+  // ---------- 筛选 ----------
+  function renderPersonOptions() {
+    var sel = $('#fPerson');
+    var cur = filters.person;
+    var names = [];
+    function add(n) { n = String(n || '').trim(); if (n && names.indexOf(n) < 0) names.push(n); }
+    state.users.forEach(add);
+    state.items.forEach(function (it) {
+      splitCollab(it.collaborators).forEach(add);
+    });
+    var html = '<option value="">全部协同人员</option>';
+    names.forEach(function (n) {
+      html += '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+    });
+    sel.innerHTML = html;
+    if (cur && names.indexOf(cur) >= 0) sel.value = cur;
+    else if (cur) { filters.person = ''; sel.value = ''; }
+  }
+
+  function filtered() {
+    var q = filters.q.trim().toLowerCase();
+    var t = todayStr();
+    return state.items.filter(function (it) {
+      if (filters.type && it.todo_type !== filters.type) return false;
+      if (filters.work && workKey(it) !== filters.work) return false;
+      if (filters.status === 'open') { if (it.status === 'done') return false; }
+      else if (filters.status && it.status !== filters.status) return false;
+      if (filters.person) {
+        var cs = splitCollab(it.collaborators);
+        if (cs.indexOf(filters.person) < 0) return false;
+      }
+      if (filters.time) {
+        if (!it.due_date) return false;
+        var d = dayDiff(it.due_date, t);
+        if (filters.time === 'overdue') { if (it.status === 'done' || !(d < 0)) return false; }
+        else if (filters.time === 'today') { if (d !== 0) return false; }
+        else if (filters.time === 'week') { if (d < 0 || d > 7) return false; }
+        else if (filters.time === 'custom') {
+          if (filters.from && it.due_date < filters.from) return false;
+          if (filters.to && it.due_date > filters.to) return false;
+        }
+      }
+      if (q) {
+        var hay = [it.title, it.follow_note, it.collaborators, it.owner].join(' ').toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+
+  function sortItems(list) {
+    return list.slice().sort(function (a, b) {
+      var ad = a.status === 'done' ? 1 : 0, bd = b.status === 'done' ? 1 : 0;
+      if (ad !== bd) return ad - bd;
+      if (ad === 1) return String(b.done_at || b.updated_at || '').localeCompare(String(a.done_at || a.updated_at || ''));
+      if (a.due_date && b.due_date && a.due_date !== b.due_date) return a.due_date < b.due_date ? -1 : 1;
+      if (!a.due_date && b.due_date) return 1;
+      if (a.due_date && !b.due_date) return -1;
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    });
+  }
+
+  // ---------- 列表渲染 ----------
+  function dueHtml(it) {
+    if (!it.due_date) return '<span class="muted">未设置</span>';
+    var d = dayDiff(it.due_date, todayStr());
+    var cls = '';
+    if (it.status !== 'done' && !isNaN(d)) {
+      if (d < 0) cls = ' late';
+      else if (d === 0) cls = ' now';
+    }
+    var html = '<span class="due-date' + cls + '">' + esc(it.due_date) + '</span>';
+    if (it.status !== 'done') {
+      if (d < 0) html += '<span class="due-badge over">逾期' + (-d) + '天</span>';
+      else if (d === 0) html += '<span class="due-badge today">今天到期</span>';
+      else if (d === 1) html += '<span class="due-badge soon">明天</span>';
+    }
+    return html;
+  }
+  function collabHtml(it) {
+    var cs = splitCollab(it.collaborators);
+    if (!cs.length) return '<span class="muted">—</span>';
+    return cs.map(function (x) { return '<span class="chp">' + esc(x) + '</span>'; }).join('');
+  }
+
+  // ---------- 列表渲染（三种视图共用：列表 / 看板 / 时间轴） ----------
+  function stSelectHtml(it) {
+    var opts = ['todo', 'doing', 'done'].map(function (s) {
+      return '<option value="' + s + '"' + (it.status === s ? ' selected' : '') + '>' + ST_LABEL[s] + '</option>';
+    }).join('');
+    return '<select class="st-sel st-' + esc(it.status || 'todo') + '" data-act="status" title="完成跟进">' + opts + '</select>';
+  }
+  function actBtnsHtml() {
+    return '<button type="button" class="btn xs ghost" data-act="edit">编辑</button>'
+      + '<button type="button" class="btn xs danger-ghost" data-act="del">删除</button>';
+  }
+  function collabMini(it) {
+    var cs = splitCollab(it.collaborators);
+    if (!cs.length) return (it.todo_type === 'personal')
+      ? '<span class="muted" style="font-size:11px">仅自己可见</span>'
+      : '<span class="muted">—</span>';
+    return collabHtml(it);
+  }
+  function typeTagHtml(it) {
+    return '<span class="tag2 ' + (TYPE_CLS[it.todo_type] || 'tg-personal') + '">' + (TYPE_LABEL[it.todo_type] || esc(it.todo_type)) + '</span>';
+  }
+  function workTagHtml(it) {
+    return '<span class="tag2 ' + workCls(it) + '">' + esc(workText(it)) + '</span>';
+  }
+
+  function renderTable(list) {
+    var rows = list.map(function (it) {
+      var cls = '';
+      if (it.status === 'done') cls += ' row-done';
+      if (isOverdue(it)) cls += ' row-overdue';
+      var note = it.follow_note ? ('<div class="tn" title="' + esc(it.follow_note) + '">' + esc(it.follow_note) + '</div>') : '';
+      return '<tr class="' + cls.trim() + '" data-id="' + esc(it.id) + '">'
+        + '<td>' + stSelectHtml(it) + '</td>'
+        + '<td class="col-title"><div class="tt">' + esc(it.title) + '</div>' + note + '</td>'
+        + '<td>' + typeTagHtml(it) + '</td>'
+        + '<td>' + workTagHtml(it) + '</td>'
+        + '<td class="col-due">' + dueHtml(it) + '</td>'
+        + '<td>' + collabHtml(it) + '</td>'
+        + '<td class="col-owner">' + esc(it.owner || '—') + '</td>'
+        + '<td class="col-act">' + actBtnsHtml(it) + '</td></tr>';
+    }).join('');
+    return '<div class="todo-table-wrap"><table class="todo-table">'
+      + '<thead><tr><th style="width:88px">完成跟进</th><th>待办事项</th><th style="width:92px">待办类型</th>'
+      + '<th style="width:128px">工作内容</th><th style="width:150px">待办时间</th><th style="width:130px">协同人员</th>'
+      + '<th style="width:76px">创建人</th><th style="width:104px">操作</th></tr></thead>'
+      + '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function renderBoard(list) {
+    var cols = filters.type ? [filters.type] : ['cross_dept', 'group', 'personal'];
+    var byType = { cross_dept: [], group: [], personal: [] };
+    list.forEach(function (it) { if (byType[it.todo_type]) byType[it.todo_type].push(it); });
+    var html = '<div class="bd-cols" style="grid-template-columns:repeat(' + cols.length + ',minmax(0,1fr))">';
+    cols.forEach(function (tp) {
+      var arr = byType[tp] || [];
+      html += '<div class="bd-col ' + tp + '"><div class="bd-col-hd"><span class="dot"></span><b>'
+        + (TYPE_LABEL[tp] || esc(tp)) + '</b><span class="num">' + arr.length + '</span></div>';
+      if (!arr.length) html += '<div class="bd-empty">这一栏暂无待办</div>';
+      arr.forEach(function (it) {
+        var cls = (it.status === 'done' ? ' done' : '') + (isOverdue(it) ? ' overdue' : '');
+        html += '<div class="tcard' + cls + '" data-id="' + esc(it.id) + '">'
+          + '<div class="tags">' + workTagHtml(it) + '</div>'
+          + '<span class="tt">' + esc(it.title) + '</span>'
+          + (it.follow_note ? '<div class="tn" title="' + esc(it.follow_note) + '">' + esc(it.follow_note) + '</div>' : '')
+          + '<div class="meta">' + dueHtml(it) + collabMini(it) + actBtnsHtml() + stSelectHtml(it) + '</div>'
+          + '</div>';
+      });
+      html += '</div>';
+    });
+    return html + '</div>';
+  }
+
+  function renderTimeline(list) {
+    var t = todayStr();
+    var groups = {}, order = [];
+    list.forEach(function (it) {
+      var k = it.due_date || '';
+      if (!groups[k]) { groups[k] = []; order.push(k); }
+      groups[k].push(it);
+    });
+    order.sort(function (a, b) {
+      if (!a) return 1;
+      if (!b) return -1;
+      return a < b ? -1 : (a > b ? 1 : 0);
+    });
+    var html = '<div class="tl">';
+    order.forEach(function (k) {
+      var arr = groups[k];
+      var hasOpen = arr.some(function (x) { return x.status !== 'done'; });
+      var d = k ? dayDiff(k, t) : NaN;
+      var cls = '', dHtml = '—', wTxt = '无截止日';
+      if (k) {
+        dHtml = k.slice(5);
+        var wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(parseDay(k)).getUTCDay()];
+        wTxt = wk;
+        if (hasOpen && d < 0) { cls = ' is-over'; wTxt = wk + ' · 逾期' + (-d) + '天'; }
+        else if (hasOpen && d === 0) { cls = ' is-today'; wTxt = wk + ' · 今天'; }
+        else if (hasOpen && d === 1) { wTxt = wk + ' · 明天'; }
+        else if (hasOpen && d > 1) { wTxt = wk + ' · ' + d + '天后'; }
+      }
+      html += '<div class="tl-day' + cls + '"><div class="tl-date"><div class="d">' + esc(dHtml) + '</div>'
+        + '<div class="w">' + esc(wTxt) + '</div></div><div class="tl-body">';
+      arr.forEach(function (it) {
+        var icls = (it.status === 'done' ? ' done' : '') + (isOverdue(it) ? ' overdue' : '');
+        var badge = '';
+        if (it.status !== 'done' && !isNaN(d)) {
+          if (d < 0) badge = '<span class="due-badge over">逾期' + (-d) + '天</span>';
+          else if (d === 0) badge = '<span class="due-badge today">今天到期</span>';
+        }
+        html += '<div class="titem' + icls + '" data-id="' + esc(it.id) + '">'
+          + '<div class="titem-top"><span class="tt">' + esc(it.title) + '</span>' + badge + '</div>'
+          + (it.follow_note ? '<div class="tn">' + esc(it.follow_note) + '</div>' : '')
+          + '<div class="tags">' + typeTagHtml(it) + workTagHtml(it) + '</div>'
+          + '<div class="row-b">' + collabMini(it) + actBtnsHtml() + stSelectHtml(it) + '</div>'
+          + '</div>';
+      });
+      html += '</div></div>';
+    });
+    return html + '</div>';
+  }
+
+  function renderList() {
+    var list = sortItems(filtered());
+    var total = state.items.length;
+    $('#fltCount').textContent = (list.length === total) ? ('共 ' + total + ' 条') : ('筛选出 ' + list.length + ' / 共 ' + total + ' 条');
+    var hint = $('#viewHint');
+    if (hint) hint.textContent = VIEW_HINT[state.view] || '';
+    $$('#viewSwitch .vs-btn').forEach(function (b) {
+      if (b.getAttribute('data-view') === state.view) b.classList.add('on');
+      else b.classList.remove('on');
+    });
+
+    var host = $('#listHost'), empty = $('#todoEmpty');
+    if (!state.items.length) {
+      host.innerHTML = '';
+      empty.hidden = false;
+      empty.innerHTML = '还没有待办。<b>点右上角「＋ 新增待办」</b>记下第一件事吧。';
+      return;
+    }
+    if (!list.length) {
+      host.innerHTML = '';
+      empty.hidden = false;
+      empty.innerHTML = '当前筛选条件下没有待办，试试<b>「清除筛选」</b>。';
+      return;
+    }
+    empty.hidden = true;
+    if (state.view === 'board') host.innerHTML = renderBoard(list);
+    else if (state.view === 'timeline') host.innerHTML = renderTimeline(list);
+    else host.innerHTML = renderTable(list);
+  }
+
+  // ---------- 行内操作 ----------
+  function quickStatus(id, st) {
+    var it = findItem(id); if (!it) return;
+    var payload = {
+      id: it.id, title: it.title, todo_type: it.todo_type, work_kind: it.work_kind,
+      product_type: it.product_type || '', due_date: it.due_date || '', status: st,
+      follow_note: it.follow_note || '', collaborators: it.collaborators || ''
+    };
+    apiPost('/item', payload).then(function (res) {
+      if (res && res.ok) {
+        applyItems(res.items);
+        toast('已更新：' + ST_LABEL[st], 'ok');
+      } else {
+        toast((res && res.msg) || '保存失败', 'err');
+        renderList();
+      }
+    }).catch(function (e) { toast('保存失败：' + e, 'err'); renderList(); });
+  }
+
+  function deleteItem(id) {
+    var it = findItem(id); if (!it) return;
+    var tip = '确定删除这条待办？\n「' + String(it.title || '').slice(0, 40) + '」';
+    if (!window.confirm(tip)) return;
+    apiPost('/delete', { id: id }).then(function (res) {
+      if (res && res.ok) {
+        applyItems(res.items);
+        toast('已删除', 'ok');
+      } else {
+        toast((res && res.msg) || '删除失败', 'err');
+      }
+    }).catch(function (e) { toast('删除失败：' + e, 'err'); });
+  }
+
+  // ---------- 编辑弹窗 ----------
+  function togglePtype() {
+    var kind = $('#edKind').value;
+    $('#edPtypeWrap').hidden = (kind !== 'product');
+  }
+
+  function renderCollabEditor() {
+    // 已选 chips
+    var chips = $('#edCollabChips');
+    if (!edCollab.length) {
+      chips.innerHTML = '<span style="font-size:12px;color:#94a3b8">未指定协同人员</span>';
+    } else {
+      chips.innerHTML = edCollab.map(function (n, i) {
+        return '<span class="chp-rm">' + esc(n) + '<button type="button" data-rm="' + i + '" title="移除">×</button></span>';
+      }).join('');
+    }
+    // 候选名单
+    var dl = $('#edUserList');
+    dl.innerHTML = state.users.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('');
+    var quick = $('#edCollabQuick');
+    quick.innerHTML = state.users.map(function (n) {
+      var on = edCollab.indexOf(n) >= 0;
+      return '<button type="button" class="qp' + (on ? ' on' : '') + '" data-qp="' + esc(n) + '">' + esc(n) + '</button>';
+    }).join('');
+  }
+
+  function addCollabFromInput() {
+    var inp = $('#edCollabInput');
+    var raw = inp.value || '';
+    inp.value = '';
+    splitCollab(raw).forEach(function (n) {
+      if (edCollab.indexOf(n) < 0) edCollab.push(n);
+    });
+    renderCollabEditor();
+    inp.focus();
+  }
+
+  function openEdit(it) {
+    editingId = it ? it.id : null;
+    $('#editTitle').textContent = it ? '编辑待办' : '新增待办';
+    $('#edTitle').value = it ? (it.title || '') : '';
+    setRadio('edType', it ? it.todo_type : 'group');
+    $('#edKind').value = it ? (it.work_kind === 'product' ? 'product' : 'matter') : 'matter';
+    setRadio('edPtype', (it && it.product_type) ? it.product_type : 'ad_plan');
+    $('#edDue').value = it ? (it.due_date || '') : todayStr();
+    $('#edStatus').value = it ? (it.status || 'todo') : 'todo';
+    $('#edNote').value = it ? (it.follow_note || '') : '';
+    edCollab = it ? splitCollab(it.collaborators) : [];
+    renderCollabEditor();
+    togglePtype();
+    $('#edPtypeWrap').hidden = ($('#edKind').value !== 'product');
+    $('#editModal').hidden = false;
+    setTimeout(function () { $('#edTitle').focus(); }, 30);
+  }
+
+  function closeEdit() {
+    $('#editModal').hidden = true;
+    editingId = null;
+  }
+
+  function saveEdit() {
+    var title = ($('#edTitle').value || '').trim();
+    if (!title) { toast('请填写待办事项', 'warn'); $('#edTitle').focus(); return; }
+    var ttype = getRadio('edType');
+    if (!ttype) { toast('请选择待办类型', 'warn'); return; }
+    var kind = $('#edKind').value;
+    var ptype = '';
+    if (kind === 'product') {
+      ptype = getRadio('edPtype');
+      if (!ptype) { toast('产品项需选择：投广规划 / 价格调整 / 上架规划', 'warn'); return; }
+    }
+    var due = $('#edDue').value;
+    if (!due) { toast('请选择待办时间（截止日期）', 'warn'); $('#edDue').focus(); return; }
+    var payload = {
+      id: editingId || '', title: title, todo_type: ttype, work_kind: kind, product_type: ptype,
+      due_date: due, status: $('#edStatus').value, follow_note: ($('#edNote').value || '').trim(),
+      collaborators: edCollab.join(',')
+    };
+    var btn = $('#btnEditSave');
+    btn.disabled = true;
+    apiPost('/item', payload).then(function (res) {
+      btn.disabled = false;
+      if (res && res.ok) {
+        applyItems(res.items);
+        closeEdit();
+        toast(editingId ? '已保存修改' : '已新增待办', 'ok');
+      } else {
+        toast((res && res.msg) || '保存失败', 'err');
+      }
+    }).catch(function (e) {
+      btn.disabled = false;
+      toast('保存失败：' + e, 'err');
+    });
+  }
+
+  // ---------- 提醒设置（仅管理员） ----------
+  function openNotify() {
+    if (state.me.role !== 'admin') return;
+    var n = (state.settings && state.settings.notify) || {};
+    $('#ntEnabled').checked = !!n.enabled;
+    $('#ntTime').value = n.time || '09:30';
+    $('#ntWebhook').value = n.webhook || '';
+    $('#notifyModal').hidden = false;
+  }
+  function closeNotify() { $('#notifyModal').hidden = true; }
+  function saveNotify() {
+    var body = {
+      enabled: $('#ntEnabled').checked,
+      time: ($('#ntTime').value || '09:30'),
+      webhook: ($('#ntWebhook').value || '').trim()
+    };
+    apiPost('/notify', body).then(function (res) {
+      if (res && res.ok) {
+        state.settings = res.settings || state.settings;
+        toast('提醒设置已保存', 'ok');
+        closeNotify();
+      } else {
+        toast((res && res.msg) || '保存失败', 'err');
+      }
+    }).catch(function (e) { toast('保存失败：' + e, 'err'); });
+  }
+  function testNotify() {
+    var wh = ($('#ntWebhook').value || '').trim();
+    if (!wh) { toast('请先填写企业微信群机器人 Webhook 地址', 'warn'); return; }
+    var btn = $('#btnNotifyTest');
+    btn.disabled = true;
+    apiPost('/notify/test', { webhook: wh }).then(function (res) {
+      btn.disabled = false;
+      if (res && res.ok) toast(res.msg || '测试消息已发送', 'ok');
+      else toast((res && res.msg) || '发送失败', 'err');
+    }).catch(function (e) { btn.disabled = false; toast('发送失败：' + e, 'err'); });
+  }
+
+  // ---------- 导出 ----------
+  function exportXlsx() {
+    var list = sortItems(filtered());
+    if (!list.length) { toast('当前筛选没有数据可导出', 'warn'); return; }
+    if (!window.XLSX) { toast('导出组件未加载，请刷新页面重试', 'err'); return; }
+    var t = todayStr();
+    var aoa = [['状态', '待办事项', '待办类型', '工作内容', '待办时间', '逾期情况', '协同人员', '创建人', '跟进备注', '创建时间', '更新时间', '完成时间']];
+    list.forEach(function (it) {
+      var ov = '';
+      if (it.status !== 'done' && it.due_date) {
+        var d = dayDiff(it.due_date, t);
+        if (d < 0) ov = '逾期' + (-d) + '天';
+        else if (d === 0) ov = '今天到期';
+      }
+      aoa.push([
+        ST_LABEL[it.status] || it.status || '',
+        it.title || '',
+        TYPE_LABEL[it.todo_type] || it.todo_type || '',
+        workText(it),
+        it.due_date || '',
+        ov,
+        it.collaborators || '',
+        it.owner || '',
+        it.follow_note || '',
+        it.created_at || '',
+        it.updated_at || '',
+        it.done_at || ''
+      ]);
+    });
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 8 }, { wch: 42 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 },
+      { wch: 18 }, { wch: 10 }, { wch: 34 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '日常待办');
+    var fn = '日常待办_' + t.replace(/-/g, '') + '.xlsx';
+    try {
+      XLSX.writeFile(wb, fn);
+      toast('已导出：' + fn + '（' + list.length + ' 条）', 'ok');
+    } catch (e) {
+      toast('导出失败：' + e, 'err');
+    }
+  }
+
+  // ---------- 事件绑定 ----------
+  function syncFilterInputs() {
+    $('#q').value = filters.q;
+    $('#fType').value = filters.type;
+    $('#fWork').value = filters.work;
+    $('#fStatus').value = filters.status;
+    $('#fTime').value = filters.time;
+    $('#dateRange').hidden = (filters.time !== 'custom');
+    $('#fFrom').value = filters.from;
+    $('#fTo').value = filters.to;
+    renderList();
+  }
+
+  function clearFilters() {
+    filters = { q: '', type: '', work: '', status: '', person: '', time: '', from: '', to: '' };
+    $('#fPerson').value = '';
+    syncFilterInputs();
+  }
+
+  function bindEvents() {
+    $('#btnRefresh').addEventListener('click', function () { load(); toast('已刷新', 'ok'); });
+    $('#btnExport').addEventListener('click', exportXlsx);
+    $('#btnAdd').addEventListener('click', function () { openEdit(null); });
+    $('#btnNotify').addEventListener('click', openNotify);
+
+    // 筛选
+    $('#q').addEventListener('input', function () { filters.q = this.value; renderList(); });
+    $('#fType').addEventListener('change', function () { filters.type = this.value; renderList(); });
+    $('#fWork').addEventListener('change', function () { filters.work = this.value; renderList(); });
+    $('#fStatus').addEventListener('change', function () { filters.status = this.value; renderList(); });
+    $('#fPerson').addEventListener('change', function () { filters.person = this.value; renderList(); });
+    $('#fTime').addEventListener('change', function () {
+      filters.time = this.value;
+      $('#dateRange').hidden = (filters.time !== 'custom');
+      renderList();
+    });
+    $('#fFrom').addEventListener('change', function () { filters.from = this.value; renderList(); });
+    $('#fTo').addEventListener('change', function () { filters.to = this.value; renderList(); });
+    $('#btnClearFilter').addEventListener('click', clearFilters);
+
+    // 统计卡片点击筛选
+    $('#statRow').addEventListener('click', function (ev) {
+      var card = ev.target.closest ? ev.target.closest('.stat[data-sf]') : null;
+      if (!card) return;
+      var sf = card.getAttribute('data-sf');
+      if (sf === 'all') { filters.status = ''; filters.time = ''; }
+      else if (sf === 'overdue') { filters.status = ''; filters.time = 'overdue'; }
+      else { filters.status = sf; filters.time = ''; }
+      syncFilterInputs();
+    });
+
+    // 视图切换（列表 / 看板 / 时间轴），记住上次选择
+    $('#viewSwitch').addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('.vs-btn[data-view]') : null;
+      if (!b) return;
+      var v = b.getAttribute('data-view');
+      if (v !== 'table' && v !== 'board' && v !== 'timeline') return;
+      if (state.view === v) return;
+      state.view = v;
+      try { localStorage.setItem('todo_view', v); } catch (e) {}
+      renderList();
+    });
+
+    // 列表 / 看板 / 时间轴 行内操作（容器统一用 data-id 定位条目）
+    $('#listHost').addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (t && t.getAttribute && t.getAttribute('data-act') === 'status') {
+        var box = t.closest('[data-id]');
+        if (box) quickStatus(box.getAttribute('data-id'), t.value);
+      }
+    });
+    $('#listHost').addEventListener('click', function (ev) {
+      var btn = ev.target.closest ? ev.target.closest('button[data-act]') : null;
+      if (!btn) return;
+      var box = btn.closest('[data-id]'); if (!box) return;
+      var id = box.getAttribute('data-id');
+      var act = btn.getAttribute('data-act');
+      if (act === 'edit') { var it = findItem(id); if (it) openEdit(it); }
+      else if (act === 'del') deleteItem(id);
+    });
+
+    // 编辑弹窗
+    $('#btnEditClose').addEventListener('click', closeEdit);
+    $('#btnEditCancel').addEventListener('click', closeEdit);
+    $('#btnEditSave').addEventListener('click', saveEdit);
+    $('#editModal').addEventListener('click', function (ev) { if (ev.target === this) closeEdit(); });
+    $('#edKind').addEventListener('change', togglePtype);
+    $('#btnCollabAdd').addEventListener('click', addCollabFromInput);
+    $('#edCollabInput').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addCollabFromInput(); }
+    });
+    $('#edCollabChips').addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('button[data-rm]') : null;
+      if (!b) return;
+      var i = parseInt(b.getAttribute('data-rm'), 10);
+      if (i >= 0 && i < edCollab.length) { edCollab.splice(i, 1); renderCollabEditor(); }
+    });
+    $('#edCollabQuick').addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('.qp[data-qp]') : null;
+      if (!b) return;
+      var n = b.getAttribute('data-qp');
+      var i = edCollab.indexOf(n);
+      if (i >= 0) edCollab.splice(i, 1); else edCollab.push(n);
+      renderCollabEditor();
+    });
+
+    // 提醒设置弹窗
+    $('#btnNotifyClose').addEventListener('click', closeNotify);
+    $('#btnNotifyCancel').addEventListener('click', closeNotify);
+    $('#btnNotifySave').addEventListener('click', saveNotify);
+    $('#btnNotifyTest').addEventListener('click', testNotify);
+    $('#notifyModal').addEventListener('click', function (ev) { if (ev.target === this) closeNotify(); });
+
+    // ESC 关闭弹窗
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      if (!$('#editModal').hidden) closeEdit();
+      else if (!$('#notifyModal').hidden) closeNotify();
+    });
+
+    // 回到页面时自动刷新（节流 15s；弹窗打开时不动，避免覆盖编辑内容）
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) return;
+      if (!$('#editModal').hidden || !$('#notifyModal').hidden) return;
+      if (Date.now() - lastLoadAt > 15000) load();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    bindEvents();
+    load();
+  });
+})();
+</script>
+</body>
+</html>
