@@ -4,15 +4,18 @@ todo_routes.py —— 日常待办模块后端蓝图，挂载 /todo
 ====================================================
 三类待办：跨部门协同(cross_dept) / 组内协同(group) / 个人待办(personal)
 工作内容：事务项(matter) / 产品项(product: ad_plan 投广规划 | price 价格调整 | listing 上架规划)
-字段：待办事项(title)、待办时间(due_date 截止日期)、状态(status todo/doing/done，即「是否完成跟进」)、
-      跟进备注(follow_note)、协同人员(collaborators，逗号分隔)、创建人(owner)、创建/更新时间。
+逐条字段：待办事项(title)、待办时间(due_date 截止日期)、状态(status todo/doing/done，即「是否完成跟进」)、
+      跟进备注(follow_note)、协同人员(collaborators，逗号分隔，任何人名自由填写)、创建人(owner)、创建/更新时间。
+      子记录(subitems)：选填 [{id,title,status,done_at}]，可单独跟进完结（如冗余产品上架：ZBEXH0328 / CHS1043 / CHM0565）；
+      有子记录时父待办状态按子记录自动汇总（全部完成=done，有人推进=doing，全未开始=todo）。
 
 鉴权与可见性
 ------------
-- 所有登录账号（admin + sub）可用；未登录页面跳 /login、API 401。
-- 「个人待办」严格私有：只有创建人自己看得到、改得了；协同类所有人可见可改。
+- 整个模块仅管理员（role=admin）可查看/使用：
+  未登录页面跳 /login、API 401；非管理员（sub）页面返回 403 提示页、API 返回 403。
+- 「个人待办」严格私有：只有创建人自己看得到、改得了；协同类管理员可见可改。
 - 协同类删除限创建人或管理员；个人待办只能创建人删除。
-- 提醒设置（企业微信群机器人 webhook）仅管理员可读写；运营读取的 board 里不含 webhook。
+- 提醒设置（企业微信群机器人 webhook）仅管理员可读写（模块本身已仅管理员可用）。
 
 存储
 ----
@@ -84,6 +87,8 @@ def _normalize_board(rec):
     if isinstance(raw, list):
         for it in raw:
             if isinstance(it, dict) and str(it.get('id') or '').strip():
+                it = dict(it)
+                it['subitems'] = _norm_subitems(it.get('subitems'))
                 items.append(it)
     settings = rec.get('settings') if isinstance(rec.get('settings'), dict) else {}
     notify = settings.get('notify') if isinstance(settings.get('notify'), dict) else {}
@@ -175,6 +180,65 @@ def _gen_id():
     return 't_' + _now().strftime('%Y%m%d%H%M%S') + '_' + uuid.uuid4().hex[:6]
 
 
+MAX_SUBITEMS = 80
+SUB_TITLE_MAX = 200
+
+
+def _gen_sub_id():
+    return 's_' + uuid.uuid4().hex[:10]
+
+
+def _norm_subitems(raw):
+    """规整子记录为 [{id,title,status,done_at}]。
+    支持 list[dict]（标准）/ list[str] / 换行文本；空标题忽略；非法状态回落 todo；最多 80 条。"""
+    if isinstance(raw, str):
+        raw = re.split(r'[\r\n]+', raw)
+    if not isinstance(raw, list):
+        return []
+    out = []
+    seen = set()
+    for x in raw:
+        if isinstance(x, str):
+            title, status, sid, done_at = x, 'todo', '', ''
+        elif isinstance(x, dict):
+            title = str(x.get('title') if x.get('title') is not None else (x.get('text') or '')).strip()
+            status = str(x.get('status') or 'todo').strip()
+            sid = str(x.get('id') or '').strip()
+            done_at = str(x.get('done_at') or '').strip()
+        else:
+            continue
+        if not title:
+            continue
+        if status not in STATUSES:
+            status = 'todo'
+        if not re.fullmatch(r'[A-Za-z0-9_\-]{1,40}', sid) or sid in seen:
+            sid = _gen_sub_id()
+            while sid in seen:
+                sid = _gen_sub_id()
+        seen.add(sid)
+        out.append({
+            'id': sid,
+            'title': title[:SUB_TITLE_MAX],
+            'status': status,
+            'done_at': done_at if status == 'done' else '',
+        })
+        if len(out) >= MAX_SUBITEMS:
+            break
+    return out
+
+
+def _derive_status(subitems, fallback='todo'):
+    """有子记录时：全部完成→done；有人推进(doing/done)→doing；全未开始→todo。"""
+    if not subitems:
+        return fallback
+    sts = [str(s.get('status') or 'todo') for s in subitems]
+    if all(x == 'done' for x in sts):
+        return 'done'
+    if any(x in ('done', 'doing') for x in sts):
+        return 'doing'
+    return 'todo'
+
+
 def _send_wecom(webhook, text, timeout=8):
     """POST 文本消息到企业微信群机器人。返回 (ok, 说明)。"""
     body = json.dumps({'msgtype': 'text', 'text': {'content': text}}, ensure_ascii=False).encode('utf-8')
@@ -191,13 +255,32 @@ def _send_wecom(webhook, text, timeout=8):
 
 
 # ============================ 蓝图鉴权（全局守卫不管 /todo/*） ============================
+_NO_ACCESS_HTML = (
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    '<title>仅管理员可查看</title>'
+    '<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;'
+    'background:#f1f5f9;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#334155}'
+    '.box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:28px 34px;text-align:center;'
+    'box-shadow:0 8px 24px rgba(15,23,42,.08)}h3{margin:0 0 8px;font-size:16px}'
+    'p{margin:6px 0 14px;font-size:13px;color:#64748b}a{color:#2563eb;text-decoration:none;font-size:13px}</style>'
+    '</head><body><div class="box"><h3>🔒 日常待办仅管理员可查看</h3>'
+    '<p>当前账号无访问权限（仅管理员角色可用）。</p>'
+    '<a href="/">← 返回工作台</a></div></body></html>'
+)
+
+
 @bp.before_request
 def _todo_guard():
-    # 全局 before_request 只默认拒绝 /api/* 与 /na/*；/todo/* 由本蓝图自己判断登录态
-    if auth.current_role() is None:
+    # 全局 before_request 只默认拒绝 /api/* 与 /na/*；/todo/* 由本蓝图自己判断登录态与角色
+    role = auth.current_role()
+    if role is None:
         if request.path.startswith('/todo/api/'):
             return jsonify({'ok': False, 'msg': 'unauthorized', 'auth': False}), 401
         return redirect('/login')
+    if role != 'admin':
+        if request.path.startswith('/todo/api/'):
+            return jsonify({'ok': False, 'msg': '仅管理员可访问日常待办'}), 403
+        return Response(_NO_ACCESS_HTML, mimetype='text/html; charset=utf-8', status=403)
     return None
 
 
@@ -291,6 +374,10 @@ def api_item_save():
         return jsonify({'ok': False, 'msg': '跟进备注最多 2000 字'}), 400
     collab = _clean_collab(body.get('collaborators'))
 
+    # 子记录：请求里带了 subitems（含空数组）才替换；未带则更新时保留原样
+    sub_provided = ('subitems' in body) and (body.get('subitems') is not None)
+    subitems = _norm_subitems(body.get('subitems')) if sub_provided else []
+
     with _LOCK:
         board = _load()
         items = board['items']
@@ -309,6 +396,8 @@ def api_item_save():
             owner = old.get('owner') or me
             created_at = old.get('created_at') or now_str()
             done_at = old.get('done_at') or ''
+            if not sub_provided:
+                subitems = _norm_subitems(old.get('subitems'))
         else:
             if not status:
                 status = 'todo'
@@ -317,6 +406,15 @@ def api_item_save():
             done_at = ''
 
         now = now_str()
+        if subitems:
+            # 有子记录：父待办状态按子记录汇总自动决定
+            status = _derive_status(subitems, status)
+            for s in subitems:
+                if s.get('status') == 'done':
+                    if not s.get('done_at'):
+                        s['done_at'] = now
+                else:
+                    s['done_at'] = ''
         if status == 'done':
             if not done_at:
                 done_at = now
@@ -333,6 +431,7 @@ def api_item_save():
             'status': status,
             'follow_note': note,
             'collaborators': collab,
+            'subitems': subitems,
             'owner': owner,
             'created_at': created_at,
             'updated_at': now,
@@ -349,6 +448,51 @@ def api_item_save():
         vis = [it for it in items if _visible(it, me)]
 
     return jsonify({'ok': True, 'item': item, 'items': vis,
+                    'server_now': now, 'updated_at': board['updated_at']})
+
+
+@bp.route('/api/subitem', methods=['POST'])
+def api_subitem_status():
+    """快速更新某条子记录的状态：{id: 待办id, sub_id: 子记录id, status: todo/doing/done}。
+    父待办状态按子记录自动汇总（全部完成=已完成；有人推进=跟进中；全未开始=未开始）。"""
+    body = request.get_json(force=True, silent=True) or {}
+    item_id = str(body.get('id') or '').strip()
+    sub_id = str(body.get('sub_id') or '').strip()
+    st = str(body.get('status') or '').strip()
+    if not item_id or not sub_id:
+        return jsonify({'ok': False, 'msg': '缺少待办 id 或子记录 id'}), 400
+    if st not in STATUSES:
+        return jsonify({'ok': False, 'msg': '子记录状态不合法'}), 400
+    me = auth.current_user() or '未知'
+    with _LOCK:
+        board = _load()
+        items = board['items']
+        it = next((x for x in items if x.get('id') == item_id), None)
+        if it is None:
+            return jsonify({'ok': False, 'msg': '待办不存在（可能已被删除）'}), 404
+        if not _visible(it, me):
+            return jsonify({'ok': False, 'msg': '无权操作该待办'}), 403
+        subs = _norm_subitems(it.get('subitems'))
+        target = next((s for s in subs if s.get('id') == sub_id), None)
+        if target is None:
+            return jsonify({'ok': False, 'msg': '子记录不存在（可能已被删除）'}), 404
+        now = now_str()
+        target['status'] = st
+        target['done_at'] = now if st == 'done' else ''
+        old_status = it.get('status') or 'todo'
+        new_status = _derive_status(subs, old_status)
+        it['subitems'] = subs
+        it['status'] = new_status
+        if new_status == 'done':
+            it['done_at'] = it.get('done_at') or now
+        else:
+            it['done_at'] = ''
+        it['updated_at'] = now
+        it['updated_by'] = me
+        if not _save(board):
+            return jsonify({'ok': False, 'msg': '保存失败（本地与云端均不可用）'}), 500
+        vis = [x for x in items if _visible(x, me)]
+    return jsonify({'ok': True, 'item': it, 'items': vis,
                     'server_now': now, 'updated_at': board['updated_at']})
 
 

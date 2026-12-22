@@ -121,6 +121,10 @@ def _fmt_item(idx, it, date_obj):
     except Exception:
         due_txt = '截止 %s' % due
     meta = [due_txt, '状态：' + STATUS_LABEL.get(it.get('status') or 'todo', str(it.get('status') or ''))]
+    subs = it.get('subitems') if isinstance(it.get('subitems'), list) else []
+    if subs:
+        done_n = sum(1 for s in subs if isinstance(s, dict) and s.get('status') == 'done')
+        meta.append('子项 %d/%d 完成' % (done_n, len(subs)))
     collab = str(it.get('collaborators') or '').strip()
     if collab:
         meta.append('协同：' + collab.replace(',', '、'))

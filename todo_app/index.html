@@ -74,6 +74,23 @@
 .due-date.now{color:#c2410c;font-weight:700}
 .chp{display:inline-block;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:1px 8px;font-size:11px;color:#334155;margin:1px 3px 1px 0}
 
+/* 子记录（可单独跟进完结） */
+.sub-list{margin-top:5px;display:flex;flex-direction:column;gap:2px}
+.sub-item{display:flex;align-items:flex-start;gap:5px;font-size:12px;color:#334155;line-height:1.5;cursor:pointer}
+.sub-item input[type=checkbox]{margin:2px 0 0;width:13px;height:13px;flex:0 0 auto;cursor:pointer;accent-color:#16a34a}
+.sub-item .sx{word-break:break-word}
+.sub-item.done .sx{color:#94a3b8;text-decoration:line-through}
+.sub-item .sbadge{font-size:10px;color:#2563eb;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;padding:0 4px;margin-left:4px;white-space:nowrap}
+.sub-prog{display:inline-block;font-size:11px;font-weight:600;color:#2563eb;background:#eff6ff;border:1px solid #bfdbfe;border-radius:999px;padding:0 7px;margin-left:6px;vertical-align:middle;white-space:nowrap}
+.sub-prog.full{color:#16a34a;background:#f0fdf4;border-color:#bbf7d0}
+.sub-editor{display:flex;flex-direction:column;gap:6px}
+.sub-editor .sub-row{display:flex;gap:6px;align-items:center}
+.sub-editor .sub-row select{width:88px;flex:0 0 88px;padding:6px 4px;font-size:12px}
+.sub-editor .sub-row input{flex:1;min-width:0}
+.sub-editor .sub-empty{font-size:12px;color:#94a3b8;border:1px dashed #cbd5e1;border-radius:7px;padding:7px 9px;background:#f8fafc}
+.sub-add{display:flex;gap:6px;margin-top:6px}
+.sub-add input{flex:1;min-width:0}
+
 .empty{padding:36px 20px;text-align:center;color:#64748b;background:#fff;border:1px dashed #cbd5e1;border-radius:10px;margin-top:8px}
 .empty b{color:#334155}
 
@@ -85,28 +102,55 @@
 .vs-btn.on{background:#2563eb;color:#fff;box-shadow:0 1px 4px rgba(37,99,235,.3)}
 .view-hint{font-size:12px;color:#94a3b8}
 
-/* 方案 B：三栏看板 */
-.bd-cols{display:grid;gap:12px;align-items:start}
+/* 看板（选型 A：三栏类型看板 · 经典信息卡，含子记录清单 + 进度条） */
+.bd-cols{display:grid;gap:14px;align-items:start}
 @media (max-width:900px){.bd-cols{grid-template-columns:1fr !important}}
-.bd-col{background:#eef2f7;border:1px solid #e2e8f0;border-radius:12px;padding:10px;min-height:160px}
-.bd-col-hd{display:flex;align-items:center;gap:8px;padding:2px 4px 10px}
+.bd-col{background:#e9eef5;border:1px solid #dbe3ee;border-radius:13px;padding:11px;min-height:180px}
+.bd-col-hd{display:flex;align-items:center;gap:8px;padding:2px 4px 11px}
 .bd-col-hd b{font-size:14px}
 .bd-col-hd .dot{width:9px;height:9px;border-radius:50%}
 .bd-col.cross_dept .dot{background:#8b5cf6}
 .bd-col.group .dot{background:#3b82f6}
 .bd-col.personal .dot{background:#94a3b8}
-.bd-col-hd .num{margin-left:auto;font-size:12px;color:#64748b;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:1px 9px;font-weight:600}
-.tcard{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:8px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
-.tcard:hover{border-color:#93c5fd;box-shadow:0 3px 10px rgba(37,99,235,.1)}
-.tcard.overdue{border-left:3px solid #dc2626}
-.tcard.done{opacity:.65}
-.tcard.done .tt{text-decoration:line-through;color:#94a3b8}
-.tcard .tt{font-size:13px;display:block;font-weight:600;color:#0f172a;word-break:break-word;white-space:pre-wrap}
-.tcard .tn{font-size:12px;color:#64748b;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.tcard .tags{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px}
-.tcard .meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed #e2e8f0}
-.tcard .meta .st-sel{margin-left:auto}
-.bd-empty{font-size:12px;color:#94a3b8;text-align:center;padding:18px 6px;border:1px dashed #cbd5e1;border-radius:9px;background:rgba(255,255,255,.5)}
+.bd-col-hd .num{font-size:12px;font-weight:700;color:#475569;background:#fff;border:1px solid #dbe3ee;border-radius:999px;padding:1px 9px}
+.bd-col-hd .kpis{margin-left:auto;display:flex;gap:6px}
+.bd-col-hd .bkpi{font-size:11px;color:#64748b;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:1px 8px;white-space:nowrap}
+.bd-col-hd .bkpi.over{color:#b91c1c;background:#fee2e2;border-color:#fecaca;font-weight:700}
+.bd-card{background:#fff;border:1px solid #e2e8f0;border-radius:11px;padding:11px 12px 12px;margin-bottom:9px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.bd-card:hover{border-color:#93c5fd;box-shadow:0 3px 10px rgba(37,99,235,.1)}
+.bd-card.is-over{border-left:3px solid #dc2626}
+.bd-card.is-done{opacity:.62}
+.bd-card.is-done .bd-tt{text-decoration:line-through;color:#94a3b8}
+.bd-card .bd-tags{display:flex;align-items:center;gap:6px;margin-bottom:7px;flex-wrap:wrap}
+.bd-badge{font-size:10px;font-weight:700;border-radius:5px;padding:1px 6px;white-space:nowrap}
+.bd-badge.over{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}
+.bd-badge.today{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}
+.bd-badge.soon{background:#fef9c3;color:#a16207;border:1px solid #fde68a}
+.bd-card .bd-tt{font-size:13.5px;font-weight:700;line-height:1.45;color:#0f172a;word-break:break-word;white-space:pre-wrap}
+.bd-card .bd-note{font-size:12px;color:#64748b;margin-top:6px;line-height:1.5;background:#f8fafc;border-radius:6px;padding:5px 8px;word-break:break-word}
+.bd-subbox{margin-top:8px;background:#f8fafc;border:1px solid #eef2f7;border-radius:8px;padding:7px 9px}
+.bd-subhd{display:flex;justify-content:space-between;font-size:11px;color:#64748b;margin-bottom:5px}
+.bd-subhd b{color:#1d4ed8}
+.bd-pbar{height:5px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:6px}
+.bd-pbar i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#22c55e);border-radius:999px;transition:width .2s}
+.bd-srow{display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0;color:#334155;cursor:pointer;line-height:1.5}
+.bd-srow input[type=checkbox]{-webkit-appearance:none;appearance:none;margin:0;width:14px;height:14px;flex:0 0 14px;border-radius:50%;border:1.5px solid #cbd5e1;background:#fff;cursor:pointer;box-sizing:border-box}.bd-srow input[type=checkbox]:checked{border-color:#16a34a;background:#16a34a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/10px no-repeat}
+.bd-srow .bd-sx{word-break:break-word}
+.bd-srow.is-done .bd-sx{color:#94a3b8;text-decoration:line-through}
+.bd-sbadge{font-size:10px;color:#2563eb;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;padding:0 4px;margin-left:4px;white-space:nowrap}
+.bd-ft{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:9px;border-top:1px dashed #e2e8f0}
+.bd-due{font-size:12px;font-weight:700;color:#475569;white-space:nowrap}
+.bd-due.late{color:#dc2626}
+.bd-due.now{color:#c2410c}
+.bd-ft .bd-collabs{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.bd-ft2{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px}
+.bd-ft2 .st-sel{font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:7px}
+.bd-acts{display:flex;gap:5px}
+.bd-btn{border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;border-radius:6px;padding:3px 9px;cursor:pointer;font-family:inherit}
+.bd-btn:hover{border-color:#93c5fd;color:#2563eb}
+.bd-btn.del{color:#b91c1c;border-color:#fecaca}
+.bd-btn.del:hover{border-color:#fca5a5;color:#dc2626}
+.bd-empty{font-size:12px;color:#94a3b8;text-align:center;padding:22px 6px;border:1px dashed #cbd5e1;border-radius:10px;background:rgba(255,255,255,.6)}
 
 /* 方案 C：时间轴 */
 .tl{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:6px 18px 10px}
@@ -179,7 +223,7 @@
   <div class="todo-head">
     <div>
       <h2>📝 日常待办</h2>
-      <div class="sub">跨部门协同 / 组内协同 / 个人待办 · 个人待办仅自己可见 · 协同待办所有人可见</div>
+      <div class="sub">仅管理员可查看 · 跨部门协同 / 组内协同 / 个人待办 · 支持子记录拆分跟进</div>
     </div>
     <div class="todo-head-act">
       <span class="who">👤 <b id="meName">-</b></span>
@@ -249,13 +293,22 @@
       <textarea id="edTitle" rows="2" maxlength="300" placeholder="要做什么？例如：跟进 XX 产品 12 月投广预算审批"></textarea>
     </div>
     <div class="fm">
+      <label>子记录 <span style="font-weight:400;color:#94a3b8">（选填 · 可单独跟进完结，如多个 SKU）</span></label>
+      <div class="sub-editor" id="edSubList"></div>
+      <div class="sub-add">
+        <input type="text" id="edSubInput" placeholder="输入一条子记录回车；或用逗号/换行一次加多条（如 ZBEXH0328，CHS1043，CHM0565）">
+        <button type="button" class="btn sm ghost" id="btnSubAdd">添加</button>
+      </div>
+      <div class="hint">每条子记录可单独标记完成/跟进中/未开始（列表、看板、时间轴上可直接勾选完结）；有子记录时，待办总状态按子记录自动汇总：全部完成=已完成，有人推进=跟进中。</div>
+    </div>
+    <div class="fm">
       <label>待办类型 <span class="req">*</span></label>
       <div class="pill-group" id="edTypeGroup">
         <label><input type="radio" name="edType" value="cross_dept"><span class="pl">跨部门协同</span></label>
         <label><input type="radio" name="edType" value="group"><span class="pl">组内协同</span></label>
         <label><input type="radio" name="edType" value="personal"><span class="pl">个人待办</span></label>
       </div>
-      <div class="hint" id="edTypeHint">跨部门协同 / 组内协同：所有登录账号可见可编辑；个人待办：仅自己可见。</div>
+      <div class="hint" id="edTypeHint">仅管理员账号可使用日常待办；跨部门协同 / 组内协同：管理员可见可编辑；个人待办：仅创建人自己可见。</div>
     </div>
     <div class="row2">
       <div class="fm">
@@ -286,17 +339,16 @@
           <option value="doing">跟进中</option>
           <option value="done">已完成</option>
         </select>
+        <div class="hint" id="edStatusHint" hidden>有子记录：总状态按子记录自动汇总（全部完成=已完成；有人推进=跟进中），不可手改。</div>
       </div>
     </div>
     <div class="fm">
-      <label>协同人员</label>
-      <div class="chp-box" id="edCollabChips"></div>
-      <div class="chp-add">
-        <input type="text" id="edCollabInput" list="edUserList" placeholder="输入姓名后回车 / 点「添加」（可多个，逗号分隔）">
-        <button type="button" class="btn sm ghost" id="btnCollabAdd">添加</button>
-      </div>
+      <label>协同人员 <span style="font-weight:400;color:#94a3b8">（自由填写，不限账号/角色）</span></label>
+      <input type="text" id="edCollabText" list="edUserList" placeholder="直接填写人名，多个用逗号分隔，如：张三，李四，外部-王五">
       <datalist id="edUserList"></datalist>
+      <div class="chp-box" id="edCollabChips" style="margin-top:6px"></div>
       <div class="chp-quick" id="edCollabQuick"></div>
+      <div class="hint">可直接输入任意人员姓名（不要求是系统账号）；候选来自账号名单 + 历史协同人员，点标签可快速加入/移除。</div>
     </div>
     <div class="fm">
       <label>跟进备注</label>
@@ -376,6 +428,7 @@
   };
   var editingId = null;
   var edCollab = [];
+  var edSubs = [];
   var lastLoadAt = 0;
 
   // ---------- 基础工具 ----------
@@ -465,6 +518,12 @@
     var who = nm + (state.me.role === 'admin' ? '（管理员）' : '');
     $('#meName').textContent = who;
     $('#btnNotify').hidden = (state.me.role !== 'admin');
+    if (state.me.role !== 'admin') {
+      // 双重保险：后端已拦截非管理员，前端再兜底隐藏全部内容
+      var wrap = document.querySelector('.todo-wrap');
+      if (wrap) wrap.innerHTML = '<div class="empty" style="margin-top:60px"><b>🔒 日常待办仅管理员可查看</b><br>当前账号无访问权限（仅管理员角色可用）。</div>';
+      return;
+    }
     renderAll();
   }
 
@@ -547,7 +606,8 @@
         }
       }
       if (q) {
-        var hay = [it.title, it.follow_note, it.collaborators, it.owner].join(' ').toLowerCase();
+        var subTxt = itemSubs(it).map(function (s) { return s.title || ''; }).join(' ');
+        var hay = [it.title, it.follow_note, it.collaborators, it.owner, subTxt].join(' ').toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -589,12 +649,49 @@
     return cs.map(function (x) { return '<span class="chp">' + esc(x) + '</span>'; }).join('');
   }
 
+  // ---------- 子记录辅助 ----------
+  function itemSubs(it) {
+    return (it && it.subitems && it.subitems.length) ? it.subitems : [];
+  }
+  function deriveParentStatus(subs) {
+    if (!subs || !subs.length) return '';
+    var allDone = true, anyMove = false;
+    subs.forEach(function (s) {
+      var st = s.status || 'todo';
+      if (st !== 'done') allDone = false;
+      if (st === 'done' || st === 'doing') anyMove = true;
+    });
+    return allDone ? 'done' : (anyMove ? 'doing' : 'todo');
+  }
+  function subProgHtml(it) {
+    var subs = itemSubs(it);
+    if (!subs.length) return '';
+    var done = 0;
+    subs.forEach(function (s) { if ((s.status || 'todo') === 'done') done++; });
+    return '<span class="sub-prog' + (done === subs.length ? ' full' : '') + '" title="子记录完成进度">子项 ' + done + '/' + subs.length + '</span>';
+  }
+  function subsHtml(it) {
+    var subs = itemSubs(it);
+    if (!subs.length) return '';
+    var rows = subs.map(function (s) {
+      var st = s.status || 'todo';
+      var badge = st === 'doing' ? '<span class="sbadge">跟进中</span>' : '';
+      return '<label class="sub-item' + (st === 'done' ? ' done' : '') + '">'
+        + '<input type="checkbox" data-act="subdone" data-sub="' + esc(s.id) + '"' + (st === 'done' ? ' checked' : '') + ' title="勾选=已完成，取消=未开始">'
+        + '<span class="sx">' + esc(s.title) + '</span>' + badge + '</label>';
+    }).join('');
+    return '<div class="sub-list">' + rows + '</div>';
+  }
+
   // ---------- 列表渲染（三种视图共用：列表 / 看板 / 时间轴） ----------
   function stSelectHtml(it) {
     var opts = ['todo', 'doing', 'done'].map(function (s) {
       return '<option value="' + s + '"' + (it.status === s ? ' selected' : '') + '>' + ST_LABEL[s] + '</option>';
     }).join('');
-    return '<select class="st-sel st-' + esc(it.status || 'todo') + '" data-act="status" title="完成跟进">' + opts + '</select>';
+    var hasSubs = itemSubs(it).length > 0;
+    return '<select class="st-sel st-' + esc(it.status || 'todo') + '" data-act="status"'
+      + (hasSubs ? ' disabled title="有子记录：总状态由子记录自动汇总"' : ' title="完成跟进"')
+      + '>' + opts + '</select>';
   }
   function actBtnsHtml() {
     return '<button type="button" class="btn xs ghost" data-act="edit">编辑</button>'
@@ -622,7 +719,8 @@
       var note = it.follow_note ? ('<div class="tn" title="' + esc(it.follow_note) + '">' + esc(it.follow_note) + '</div>') : '';
       return '<tr class="' + cls.trim() + '" data-id="' + esc(it.id) + '">'
         + '<td>' + stSelectHtml(it) + '</td>'
-        + '<td class="col-title"><div class="tt">' + esc(it.title) + '</div>' + note + '</td>'
+        + '<td class="col-title"><div class="tt">' + esc(it.title) + subProgHtml(it) + '</div>'
+        + subsHtml(it) + note + '</td>'
         + '<td>' + typeTagHtml(it) + '</td>'
         + '<td>' + workTagHtml(it) + '</td>'
         + '<td class="col-due">' + dueHtml(it) + '</td>'
@@ -637,24 +735,73 @@
       + '<tbody>' + rows + '</tbody></table></div>';
   }
 
+  function boardDueBadge(it) {
+    if (!it.due_date || it.status === 'done') return '';
+    var d = dayDiff(it.due_date, todayStr());
+    if (isNaN(d)) return '';
+    if (d < 0) return '<span class="bd-badge over">逾期 ' + (-d) + ' 天</span>';
+    if (d === 0) return '<span class="bd-badge today">今天到期</span>';
+    if (d === 1) return '<span class="bd-badge soon">明天</span>';
+    return '';
+  }
+  function boardDueDate(it) {
+    if (!it.due_date) return '<span class="bd-due">📅 未设置</span>';
+    var d = dayDiff(it.due_date, todayStr());
+    var cls = '';
+    if (it.status !== 'done' && !isNaN(d)) { if (d < 0) cls = ' late'; else if (d === 0) cls = ' now'; }
+    return '<span class="bd-due' + cls + '">📅 ' + esc(it.due_date.slice(5)) + '</span>';
+  }
+  function boardSubsHtml(it) {
+    var subs = itemSubs(it);
+    if (!subs.length) return '';
+    var done = 0;
+    subs.forEach(function (s) { if ((s.status || 'todo') === 'done') done++; });
+    var pct = Math.round(done * 100 / subs.length);
+    var rows = subs.map(function (s) {
+      var st = s.status || 'todo';
+      return '<label class="bd-srow' + (st === 'done' ? ' is-done' : '') + '" title="勾选=已完成，取消=未开始">'
+        + '<input type="checkbox" data-act="subdone" data-sub="' + esc(s.id) + '"' + (st === 'done' ? ' checked' : '') + '>'
+        + '<span class="bd-sx">' + esc(s.title) + '</span>'
+        + (st === 'doing' ? '<span class="bd-sbadge">跟进中</span>' : '')
+        + '</label>';
+    }).join('');
+    return '<div class="bd-subbox"><div class="bd-subhd"><span>子记录进度</span><b>' + done + '/' + subs.length + ' 完成</b></div>'
+      + '<div class="bd-pbar"><i style="width:' + pct + '%"></i></div>' + rows + '</div>';
+  }
+
   function renderBoard(list) {
     var cols = filters.type ? [filters.type] : ['cross_dept', 'group', 'personal'];
     var byType = { cross_dept: [], group: [], personal: [] };
     list.forEach(function (it) { if (byType[it.todo_type]) byType[it.todo_type].push(it); });
     var html = '<div class="bd-cols" style="grid-template-columns:repeat(' + cols.length + ',minmax(0,1fr))">';
     cols.forEach(function (tp) {
-      var arr = byType[tp] || [];
+      // 栏内排序：未完成在前；按截止日升序（逾期最靠前）；已完成沉底
+      var arr = (byType[tp] || []).slice().sort(function (a, b) {
+        var ad = a.status === 'done' ? 1 : 0, bd = b.status === 'done' ? 1 : 0;
+        if (ad !== bd) return ad - bd;
+        var ax = a.due_date || '9999-99-99', bx = b.due_date || '9999-99-99';
+        if (ax !== bx) return ax < bx ? -1 : 1;
+        return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+      });
+      var nOver = 0;
+      arr.forEach(function (x) { if (isOverdue(x)) nOver++; });
       html += '<div class="bd-col ' + tp + '"><div class="bd-col-hd"><span class="dot"></span><b>'
-        + (TYPE_LABEL[tp] || esc(tp)) + '</b><span class="num">' + arr.length + '</span></div>';
+        + (TYPE_LABEL[tp] || esc(tp)) + '</b><span class="num">' + arr.length + '</span>'
+        + '<span class="kpis"><span class="bkpi">共 ' + arr.length + '</span>'
+        + (nOver ? '<span class="bkpi over">逾期 ' + nOver + '</span>' : '') + '</span></div>';
       if (!arr.length) html += '<div class="bd-empty">这一栏暂无待办</div>';
       arr.forEach(function (it) {
-        var cls = (it.status === 'done' ? ' done' : '') + (isOverdue(it) ? ' overdue' : '');
-        html += '<div class="tcard' + cls + '" data-id="' + esc(it.id) + '">'
-          + '<div class="tags">' + workTagHtml(it) + '</div>'
-          + '<span class="tt">' + esc(it.title) + '</span>'
-          + (it.follow_note ? '<div class="tn" title="' + esc(it.follow_note) + '">' + esc(it.follow_note) + '</div>' : '')
-          + '<div class="meta">' + dueHtml(it) + collabMini(it) + actBtnsHtml() + stSelectHtml(it) + '</div>'
-          + '</div>';
+        var cls = (it.status === 'done' ? ' is-done' : '') + (isOverdue(it) ? ' is-over' : '');
+        html += '<div class="bd-card' + cls + '" data-id="' + esc(it.id) + '">'
+          + '<div class="bd-tags">' + workTagHtml(it) + boardDueBadge(it) + '</div>'
+          + '<div class="bd-tt">' + esc(it.title) + '</div>'
+          + boardSubsHtml(it)
+          + (it.follow_note ? '<div class="bd-note" title="' + esc(it.follow_note) + '">' + esc(it.follow_note) + '</div>' : '')
+          + '<div class="bd-ft">' + boardDueDate(it) + '<span class="bd-collabs">' + collabMini(it) + '</span></div>'
+          + '<div class="bd-ft2">' + stSelectHtml(it)
+          + '<span class="bd-acts"><button type="button" class="bd-btn" data-act="edit">编辑</button>'
+          + '<button type="button" class="bd-btn del" data-act="del">删除</button></span>'
+          + '</div></div>';
       });
       html += '</div>';
     });
@@ -699,7 +846,8 @@
           else if (d === 0) badge = '<span class="due-badge today">今天到期</span>';
         }
         html += '<div class="titem' + icls + '" data-id="' + esc(it.id) + '">'
-          + '<div class="titem-top"><span class="tt">' + esc(it.title) + '</span>' + badge + '</div>'
+          + '<div class="titem-top"><span class="tt">' + esc(it.title) + '</span>' + subProgHtml(it) + badge + '</div>'
+          + subsHtml(it)
           + (it.follow_note ? '<div class="tn">' + esc(it.follow_note) + '</div>' : '')
           + '<div class="tags">' + typeTagHtml(it) + workTagHtml(it) + '</div>'
           + '<div class="row-b">' + collabMini(it) + actBtnsHtml() + stSelectHtml(it) + '</div>'
@@ -746,7 +894,8 @@
     var payload = {
       id: it.id, title: it.title, todo_type: it.todo_type, work_kind: it.work_kind,
       product_type: it.product_type || '', due_date: it.due_date || '', status: st,
-      follow_note: it.follow_note || '', collaborators: it.collaborators || ''
+      follow_note: it.follow_note || '', collaborators: it.collaborators || '',
+      subitems: it.subitems || []
     };
     apiPost('/item', payload).then(function (res) {
       if (res && res.ok) {
@@ -757,6 +906,23 @@
         renderList();
       }
     }).catch(function (e) { toast('保存失败：' + e, 'err'); renderList(); });
+  }
+
+  // 子记录行内勾选完结（/api/subitem），父待办总状态由后端按子项汇总
+  function quickSubStatus(id, subId, st) {
+    apiPost('/subitem', { id: id, sub_id: subId, status: st }).then(function (res) {
+      if (res && res.ok) {
+        applyItems(res.items);
+        var it = res.item || findItem(id);
+        var subs = itemSubs(it);
+        var done = 0;
+        subs.forEach(function (s) { if ((s.status || 'todo') === 'done') done++; });
+        toast('子记录已更新：' + ST_LABEL[st] + '（' + done + '/' + subs.length + ' 完成）', 'ok');
+      } else {
+        toast((res && res.msg) || '子记录保存失败', 'err');
+        renderList();
+      }
+    }).catch(function (e) { toast('子记录保存失败：' + e, 'err'); renderList(); });
   }
 
   function deleteItem(id) {
@@ -779,34 +945,93 @@
     $('#edPtypeWrap').hidden = (kind !== 'product');
   }
 
-  function renderCollabEditor() {
+  // 协同人员候选：账号名单 + 历史协同人员（可自由输入任意人名，候选只是方便点选）
+  function collabSuggestions() {
+    var out = [];
+    function add(n) { n = String(n || '').trim(); if (n && out.indexOf(n) < 0) out.push(n); }
+    (state.users || []).forEach(add);
+    (state.items || []).forEach(function (it) { splitCollab(it.collaborators).forEach(add); });
+    edCollab.forEach(add);
+    return out;
+  }
+
+  function renderCollabEditor(skipText) {
+    var inp = $('#edCollabText');
+    if (inp && !skipText) inp.value = edCollab.join('，');
     // 已选 chips
     var chips = $('#edCollabChips');
     if (!edCollab.length) {
-      chips.innerHTML = '<span style="font-size:12px;color:#94a3b8">未指定协同人员</span>';
+      chips.innerHTML = '<span style="font-size:12px;color:#94a3b8">未指定协同人员（可直接在上方输入任意人名）</span>';
     } else {
       chips.innerHTML = edCollab.map(function (n, i) {
         return '<span class="chp-rm">' + esc(n) + '<button type="button" data-rm="' + i + '" title="移除">×</button></span>';
       }).join('');
     }
-    // 候选名单
+    // 候选名单（datalist + 快捷标签）
+    var sug = collabSuggestions();
     var dl = $('#edUserList');
-    dl.innerHTML = state.users.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('');
+    dl.innerHTML = sug.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('');
     var quick = $('#edCollabQuick');
-    quick.innerHTML = state.users.map(function (n) {
+    quick.innerHTML = sug.map(function (n) {
       var on = edCollab.indexOf(n) >= 0;
       return '<button type="button" class="qp' + (on ? ' on' : '') + '" data-qp="' + esc(n) + '">' + esc(n) + '</button>';
     }).join('');
   }
 
-  function addCollabFromInput() {
-    var inp = $('#edCollabInput');
-    var raw = inp.value || '';
-    inp.value = '';
-    splitCollab(raw).forEach(function (n) {
-      if (edCollab.indexOf(n) < 0) edCollab.push(n);
+  function syncCollabFromText() {
+    edCollab = splitCollab($('#edCollabText').value || '');
+    renderCollabEditor(true);
+  }
+
+  // 子记录编辑器（弹窗内）
+  function renderSubEditor() {
+    var host = $('#edSubList');
+    if (!edSubs.length) {
+      host.innerHTML = '<div class="sub-empty">还没有子记录；可在下方输入后回车添加（适合多 SKU / 多细项，例如冗余产品上架：ZBEXH0328，CHS1043，CHM0565）。</div>';
+    } else {
+      host.innerHTML = edSubs.map(function (s, i) {
+        var opts = ['todo', 'doing', 'done'].map(function (st) {
+          return '<option value="' + st + '"' + ((s.status || 'todo') === st ? ' selected' : '') + '>' + ST_LABEL[st] + '</option>';
+        }).join('');
+        return '<div class="sub-row" data-si="' + i + '">'
+          + '<select data-sst="' + i + '" title="子记录状态">' + opts + '</select>'
+          + '<input type="text" data-stx="' + i + '" maxlength="200" value="' + esc(s.title || '') + '" placeholder="子记录内容（如 SKU 编码）">'
+          + '<button type="button" class="btn xs danger-ghost" data-srm="' + i + '" title="删除该子记录">×</button>'
+          + '</div>';
+      }).join('');
+    }
+    syncParentStatusUI();
+  }
+
+  function syncParentStatusUI() {
+    var sel = $('#edStatus'), hint = $('#edStatusHint');
+    if (!sel) return;
+    var hasSubs = edSubs.length > 0;
+    if (hasSubs) {
+      sel.value = deriveParentStatus(edSubs) || 'todo';
+      sel.disabled = true;
+    } else {
+      sel.disabled = false;
+    }
+    if (hint) hint.hidden = !hasSubs;
+  }
+
+  function addSubsFromInput() {
+    var inp = $('#edSubInput');
+    var raw = String(inp.value || '').trim();
+    if (!raw) return;
+    // 支持换行 / 逗号 / 顿号 / 分号 分隔，一次加多条
+    var parts = raw.split(/[\r\n,，、;；]+/);
+    var added = 0;
+    parts.forEach(function (p) {
+      p = String(p || '').trim();
+      if (!p) return;
+      edSubs.push({ id: '', title: p.slice(0, 200), status: 'todo' });
+      added++;
     });
-    renderCollabEditor();
+    inp.value = '';
+    renderSubEditor();
+    if (added) toast('已添加 ' + added + ' 条子记录', 'ok');
     inp.focus();
   }
 
@@ -819,7 +1044,13 @@
     setRadio('edPtype', (it && it.product_type) ? it.product_type : 'ad_plan');
     $('#edDue').value = it ? (it.due_date || '') : todayStr();
     $('#edStatus').value = it ? (it.status || 'todo') : 'todo';
+    $('#edStatus').disabled = false;
     $('#edNote').value = it ? (it.follow_note || '') : '';
+    edSubs = itemSubs(it).map(function (s) {
+      return { id: s.id || '', title: s.title || '', status: s.status || 'todo' };
+    });
+    $('#edSubInput').value = '';
+    renderSubEditor();
     edCollab = it ? splitCollab(it.collaborators) : [];
     renderCollabEditor();
     togglePtype();
@@ -846,19 +1077,30 @@
     }
     var due = $('#edDue').value;
     if (!due) { toast('请选择待办时间（截止日期）', 'warn'); $('#edDue').focus(); return; }
+    // 协同人员：以自由输入框为准
+    edCollab = splitCollab($('#edCollabText').value || '');
+    // 子记录：去掉空行
+    var subitems = [];
+    edSubs.forEach(function (s) {
+      var tx = String(s.title || '').trim();
+      if (!tx) return;
+      subitems.push({ id: s.id || '', title: tx.slice(0, 200), status: s.status || 'todo' });
+    });
+    var parentStatus = subitems.length ? (deriveParentStatus(subitems) || 'todo') : $('#edStatus').value;
     var payload = {
       id: editingId || '', title: title, todo_type: ttype, work_kind: kind, product_type: ptype,
-      due_date: due, status: $('#edStatus').value, follow_note: ($('#edNote').value || '').trim(),
-      collaborators: edCollab.join(',')
+      due_date: due, status: parentStatus, follow_note: ($('#edNote').value || '').trim(),
+      collaborators: edCollab.join(','), subitems: subitems
     };
     var btn = $('#btnEditSave');
+    var wasEdit = !!editingId;
     btn.disabled = true;
     apiPost('/item', payload).then(function (res) {
       btn.disabled = false;
       if (res && res.ok) {
         applyItems(res.items);
         closeEdit();
-        toast(editingId ? '已保存修改' : '已新增待办', 'ok');
+        toast(wasEdit ? '已保存修改' : '已新增待办', 'ok');
       } else {
         toast((res && res.msg) || '保存失败', 'err');
       }
@@ -912,13 +1154,23 @@
     if (!list.length) { toast('当前筛选没有数据可导出', 'warn'); return; }
     if (!window.XLSX) { toast('导出组件未加载，请刷新页面重试', 'err'); return; }
     var t = todayStr();
-    var aoa = [['状态', '待办事项', '待办类型', '工作内容', '待办时间', '逾期情况', '协同人员', '创建人', '跟进备注', '创建时间', '更新时间', '完成时间']];
+    var aoa = [['状态', '待办事项', '待办类型', '工作内容', '待办时间', '逾期情况', '协同人员', '创建人', '跟进备注', '子记录', '创建时间', '更新时间', '完成时间']];
     list.forEach(function (it) {
       var ov = '';
       if (it.status !== 'done' && it.due_date) {
         var d = dayDiff(it.due_date, t);
         if (d < 0) ov = '逾期' + (-d) + '天';
         else if (d === 0) ov = '今天到期';
+      }
+      var subs = itemSubs(it);
+      var subTxt = '';
+      if (subs.length) {
+        var dn = 0;
+        subs.forEach(function (s) { if ((s.status || 'todo') === 'done') dn++; });
+        subTxt = dn + '/' + subs.length + ' 完成：' + subs.map(function (s) {
+          var st = s.status || 'todo';
+          return String(s.title || '') + '[' + (ST_LABEL[st] || st) + ']';
+        }).join('；');
       }
       aoa.push([
         ST_LABEL[it.status] || it.status || '',
@@ -930,6 +1182,7 @@
         it.collaborators || '',
         it.owner || '',
         it.follow_note || '',
+        subTxt,
         it.created_at || '',
         it.updated_at || '',
         it.done_at || ''
@@ -937,7 +1190,7 @@
     });
     var ws = XLSX.utils.aoa_to_sheet(aoa);
     ws['!cols'] = [{ wch: 8 }, { wch: 42 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 10 },
-      { wch: 18 }, { wch: 10 }, { wch: 34 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
+      { wch: 18 }, { wch: 10 }, { wch: 34 }, { wch: 40 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '日常待办');
     var fn = '日常待办_' + t.replace(/-/g, '') + '.xlsx';
@@ -1015,9 +1268,15 @@
     // 列表 / 看板 / 时间轴 行内操作（容器统一用 data-id 定位条目）
     $('#listHost').addEventListener('change', function (ev) {
       var t = ev.target;
-      if (t && t.getAttribute && t.getAttribute('data-act') === 'status') {
-        var box = t.closest('[data-id]');
-        if (box) quickStatus(box.getAttribute('data-id'), t.value);
+      if (!t || !t.getAttribute) return;
+      var act = t.getAttribute('data-act');
+      var box = t.closest('[data-id]');
+      if (!box) return;
+      var id = box.getAttribute('data-id');
+      if (act === 'status') {
+        quickStatus(id, t.value);
+      } else if (act === 'subdone') {
+        quickSubStatus(id, t.getAttribute('data-sub'), t.checked ? 'done' : 'todo');
       }
     });
     $('#listHost').addEventListener('click', function (ev) {
@@ -1036,10 +1295,7 @@
     $('#btnEditSave').addEventListener('click', saveEdit);
     $('#editModal').addEventListener('click', function (ev) { if (ev.target === this) closeEdit(); });
     $('#edKind').addEventListener('change', togglePtype);
-    $('#btnCollabAdd').addEventListener('click', addCollabFromInput);
-    $('#edCollabInput').addEventListener('keydown', function (ev) {
-      if (ev.key === 'Enter') { ev.preventDefault(); addCollabFromInput(); }
-    });
+    $('#edCollabText').addEventListener('input', syncCollabFromText);
     $('#edCollabChips').addEventListener('click', function (ev) {
       var b = ev.target.closest ? ev.target.closest('button[data-rm]') : null;
       if (!b) return;
@@ -1053,6 +1309,29 @@
       var i = edCollab.indexOf(n);
       if (i >= 0) edCollab.splice(i, 1); else edCollab.push(n);
       renderCollabEditor();
+    });
+    // 子记录编辑（弹窗内）
+    $('#btnSubAdd').addEventListener('click', addSubsFromInput);
+    $('#edSubInput').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); addSubsFromInput(); }
+    });
+    $('#edSubList').addEventListener('change', function (ev) {
+      var t = ev.target;
+      if (!t || !t.getAttribute) return;
+      var i = parseInt(t.getAttribute('data-sst'), 10);
+      if (i >= 0 && i < edSubs.length) { edSubs[i].status = t.value; syncParentStatusUI(); }
+    });
+    $('#edSubList').addEventListener('input', function (ev) {
+      var t = ev.target;
+      if (!t || !t.getAttribute) return;
+      var i = parseInt(t.getAttribute('data-stx'), 10);
+      if (i >= 0 && i < edSubs.length) edSubs[i].title = t.value;
+    });
+    $('#edSubList').addEventListener('click', function (ev) {
+      var b = ev.target.closest ? ev.target.closest('button[data-srm]') : null;
+      if (!b) return;
+      var i = parseInt(b.getAttribute('data-srm'), 10);
+      if (i >= 0 && i < edSubs.length) { edSubs.splice(i, 1); renderSubEditor(); }
     });
 
     // 提醒设置弹窗

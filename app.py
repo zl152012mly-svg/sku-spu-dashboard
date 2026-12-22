@@ -229,7 +229,7 @@ except Exception as _al_e:  # 子系统异常不得拖垮主站
     print(_al_tb.format_exc()[-1200:])
 
 
-# ---------- 日常待办模块：蓝图挂载 /todo（第 7 模块；所有登录账号可用） ----------
+# ---------- 日常待办模块：蓝图挂载 /todo（第 7 模块；仅管理员可查看/使用） ----------
 try:
     from todo_routes import bp as todo_bp
     app.register_blueprint(todo_bp)

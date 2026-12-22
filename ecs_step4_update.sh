@@ -80,7 +80,7 @@ pull static/loadcalc_engine.js static/loadcalc_engine.js       # 2026-12-16 第6
 pull static/loadcalc_worker.js static/loadcalc_worker.js       # 2026-12-16 第6模块: Web Worker
 pull static/alloc_adapter.js static/alloc_adapter.js           # 2026-12-16 第6模块: 口径适配层
 pull static/alloc_app.js     static/alloc_app.js              # 2026-12-16 第6模块: 页面/导出
-pull todo_routes.py          todo_routes.py                   # 2026-12-22 第7模块: 日常待办蓝图（所有登录账号可用）
+pull todo_routes.py          todo_routes.py                   # 2026-12-22 第7模块: 日常待办蓝图（仅管理员可查看/使用）
 pull todo_app/index.html     todo_app/index.html              # 2026-12-22 第7模块: 日常待办单页
 pull todo_notify.py          todo_notify.py                   # 2026-12-22 第7模块: 企微到期提醒脚本（cron 每10分钟检查）
 pull storage.py              storage.py                       # 2026-11-09 首屏提速: OSS Bucket 按线程复用
@@ -985,7 +985,7 @@ NA=$(count_in "$APP/static/alloc_adapter.js" "function pickQty")
 [ "$NA" -ge 1 ] && ok "每行数量列回退(混用两种列位)已部署" || bad "数量列回退缺失"
 echo "  提示: 线下表若为「仓库名写在表头」的宽表，数量写在仓库名列或相邻「调拨数量」列均可自动识别；行式(每行仓库+数量)仍兼容。测算入口覆盖整张表，导入入口仍只写需求SKU看板。"
 
-say "4.50 日常待办模块（第7模块，所有登录账号可用，2026-12-22）"
+say "4.50 日常待办模块（第7模块，仅管理员可查看/使用，2026-12-22）"
 T1=$(count_in "$APP/todo_routes.py" "url_prefix='/todo'")
 T2=$(count_in "$APP/todo_routes.py" "def _visible")
 T3=$(count_in "$APP/todo_app/index.html" "日常待办")
@@ -1000,10 +1000,23 @@ TV1=$(count_in "$APP/todo_app/index.html" 'id="viewSwitch"')
 TV2=$(count_in "$APP/todo_app/index.html" 'function renderBoard')
 TV3=$(count_in "$APP/todo_app/index.html" 'function renderTimeline')
 TV4=$(count_in "$APP/todo_app/index.html" 'data-view="timeline"')
+TS1=$(count_in "$APP/todo_app/index.html" 'id="edSubList"')
+TS2=$(count_in "$APP/todo_app/index.html" 'data-act="subdone"')
+TS3=$(count_in "$APP/todo_app/index.html" 'id="edCollabText"')
+TS4=$(count_in "$APP/todo_routes.py" '/api/subitem')
+TA1=$(count_in "$APP/todo_routes.py" "仅管理员可访问日常待办")
+TA2=$(count_in "$APP/todo_routes.py" "_NO_ACCESS_HTML")
+TA3=$(count_in "$APP/todo_app/index.html" "仅管理员可查看")
+TA4=$(grep -n 'data-view="todo"' "$APP/templates/console_index.html" | head -1 | cut -d: -f1)
+TA5=$(grep -n '{% if is_admin %}' "$APP/templates/console_index.html" | head -1 | cut -d: -f1)
 [ "$T1" -ge 1 ] && [ "$T2" -ge 1 ] && ok "待办蓝图已挂载 /todo（含个人待办可见性控制）" || bad "todo_routes.py 未部署"
 [ "$T3" -ge 1 ] && [ "$T4" -ge 1 ] && [ "$T5" -ge 1 ] && ok "待办页面已部署（三类×工作内容/跟进备注）" || bad "todo_app/index.html 未部署"
 [ "$TV1" -ge 1 ] && [ "$TV2" -ge 1 ] && [ "$TV3" -ge 1 ] && [ "$TV4" -ge 1 ] && ok "待办三种视图（列表/看板/时间轴）已部署" || bad "待办视图切换缺失（todo_app/index.html 未拉到新版?）"
-[ "$T6" -ge 1 ] && ok "工作台左侧已加「日常待办」入口（所有登录账号可见）" || bad "console 待办入口缺失"
+[ "$TS1" -ge 1 ] && [ "$TS2" -ge 1 ] && [ "$TS3" -ge 1 ] && [ "$TS4" -ge 1 ] && ok "待办子记录(可单独完结)+协同人员自由填写已部署" || bad "待办子记录/协同自由编辑缺失（todo_app/index.html 或 todo_routes.py 未拉到新版?）"
+[ "$T6" -ge 1 ] && ok "工作台左侧已加「日常待办」入口" || bad "console 待办入口缺失"
+if [ -n "$TA4" ] && [ -n "$TA5" ] && [ "$TA4" -gt "$TA5" ]; then ok "待办入口位于 is_admin 判断之内（仅管理员可见）"; else bad "待办入口未收进 is_admin（console_index.html 可能是旧版）"; fi
+[ "$TA1" -ge 1 ] && [ "$TA2" -ge 1 ] && ok "待办蓝图已限制仅管理员（非管理员 403 提示页/接口拒绝）" || bad "待办管理员守卫缺失（todo_routes.py 未拉到新版?）"
+[ "$TA3" -ge 1 ] && ok "待办页面含仅管理员可查看提示/兜底" || bad "待办页面管理员提示缺失"
 [ "$T7" -ge 1 ] && [ "$T8" -ge 1 ] && [ "$TA" -ge 1 ] && ok "身份(user)+蓝图注册+版本号清单已更新" || bad "待办接线缺失(app.py/auth.py 未拉到新版?)"
 [ "$T9" -ge 1 ] && ok "企微提醒脚本 todo_notify.py 已部署" || bad "todo_notify.py 未部署"
 # 定时任务：每 10 分钟检查一次（脚本内部按页面「提醒设置」的时间窗口+当天去重；幂等写入）
@@ -1014,7 +1027,7 @@ if command -v crontab >/dev/null 2>&1; then
 else
   warn "未找到 crontab 命令；如需企微提醒请手动配置：*/10 * * * * cd /opt/sku-spu && /usr/bin/python3 todo_notify.py >> /var/log/todo_notify.log 2>&1"
 fi
-echo "  提示: 工作台左侧「📝 日常待办」所有登录账号可见；页面默认「列表」视图，顶部可切「看板 / 时间轴」（记住上次选择）；个人待办仅创建人可见；企微到期提醒在页面右上「提醒设置」(仅管理员) 里填群机器人 Webhook。"
+echo "  提示: 工作台左侧「📝 日常待办」仅管理员角色可见（运营等子账号不显示入口，直接访问 /todo 返回 403）；页面默认「列表」视图，顶部可切「看板 / 时间轴」（记住上次选择）；待办可加子记录并单独勾选完结（父状态按子项自动汇总）；协同人员可自由填写任意人名；个人待办仅创建人可见；企微到期提醒在页面右上「提醒设置」(仅管理员) 里填群机器人 Webhook。"
 
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
