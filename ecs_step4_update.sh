@@ -1029,6 +1029,18 @@ else
 fi
 echo "  提示: 工作台左侧「📝 日常待办」仅管理员角色可见（运营等子账号不显示入口，直接访问 /todo 返回 403）；页面默认「列表」视图，顶部可切「看板 / 时间轴」（记住上次选择）；待办可加子记录并单独勾选完结（父状态按子项自动汇总）；协同人员可自由填写任意人名；个人待办仅创建人可见；企微到期提醒在页面右上「提醒设置」(仅管理员) 里填群机器人 Webhook。"
 
+say "4.51 按当前数据源重算：运营清空不残留旧数据源值（2026-12-30）"
+O1=$(count_in "$APP/na/process_script.py" "operator_group_manual")
+O2=$(count_in "$APP/na/process_script.py" "manual_category")
+O3=$(count_in "$APP/na_routes.py" "_fua.get(field)")
+O4=$(count_in "$APP/na_routes.py" "field + '_manual'")
+O5=$(count_in "$APP/templates/na_index.html" "if (!_fua.operator_group) delete snManual.operator_group;")
+O6=$(count_in "$APP/templates/na_index.html" "r.operator_group_has_note ?")
+[ "$O1" -ge 1 ] && [ "$O2" -ge 1 ] && [ "$O3" -ge 1 ] && [ "$O4" -ge 1 ] && [ "$O5" -ge 1 ] && [ "$O6" -ge 1 ] \
+  && ok "重算仅沿用人工运营调整（旧数据源运营清空后随重算清空）" \
+  || bad "运营重算口径未部署（na/process_script.py / na_routes.py / templates/na_index.html 未拉到新版?）"
+echo "  提示: 清空款式表运营/运营组后点「按当前数据源重算」，旧数据源值不再兜底沿用；页面手工调整过的运营仍保留（含人工清空）。"
+
 say "5. 子账号文件自查"
 if [ -f "$APP/accounts.json" ]; then
   ok "找到 accounts.json（说明界面里保存过子账号）"

@@ -1286,6 +1286,11 @@ def carryover_editable_fields():
     (CARRYOVER_FIELDS: 运营 / 运营组 / 上架店铺 / 是否完成上架 / SPU特殊备注 / 上架DDL / 异常处理)
     继承到新生成的 report_data.json 的 note_fields, 作为历史保留值。
 
+    【2026-12-30 口径】运营 / 运营组只继承「页面人工调整过」的值
+    (stock_note 的 field_updated_at 中有该字段时间戳), 并写 operator_group_manual /
+    operator_manual 标记供 process_script.load_old_report_maps 识别;
+    旧数据源带来的运营/运营组不继承, 数据源清空后随重算清空。
+
     匹配方式: 按 SPU 键精确匹配 (上一次更新中存在的 SPU 且本次仍在数据中, 则保留其历史值)。
     前端: stock_note 实时值优先, 若该 SPU 从未在 stock_note 中出现则回退到 note_fields。
     返回继承的 SPU 数量。"""
@@ -1311,7 +1316,24 @@ def carryover_editable_fields():
             continue
         nf = p.setdefault('note_fields', {})
         changed = False
+        _fua = rec.get('field_updated_at')
+        _fua = _fua if isinstance(_fua, dict) else {}
         for field in CARRYOVER_FIELDS:
+            # 运营/运营组: 仅继承人工编辑过的字段(有 field_updated_at 时间戳), 并打人工标记
+            # 人工显式清空(值为 '')也照常继承, 防止前端回退到旧数据源值
+            if field in ('operator', 'operator_group'):
+                if not _fua.get(field):
+                    continue
+                if nf.get(field + '_manual') is not True:
+                    nf[field + '_manual'] = True
+                    changed = True
+                val = rec.get(field)
+                if not isinstance(val, str):
+                    val = '' if val is None else str(val)
+                if nf.get(field) != val:
+                    nf[field] = val
+                    changed = True
+                continue
             val = rec.get(field)
             if val is not None and val != '':
                 if field not in nf:

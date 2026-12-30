@@ -979,11 +979,13 @@ def load_old_report_maps(output_dir=None):
 
     old_ddl_map: spu -> 上次的上架DDL              (已到仓/ETA未变时沿用)
     old_eta_map: spu -> 上次的预计到仓时间          (2026-12-09: 判断 ETA 是否变化)
-    old_org_map: spu -> {'category': 上次展示的运营组, 'operator': 上次展示的运营}
-                 上次展示值 = note_fields 里的人工调整值优先, 否则款式表来源值。
+    old_org_map: spu -> {'category': 上次人工调整的运营组, 'operator': 上次人工调整的运营,
+                         'manual_category': bool, 'manual_operator': bool}
+                 只记录"明确由人工调整过"的值(note_fields 中带 *_manual 标记),
+                 不再把上次款式表来源值 p.category / p.operator 当兜底。
 
     用途: 本次款式表给不出运营/运营组(该SPU不在款式表、或 E/F 列为空)时,
-          沿用上次的记录, 避免运营/运营组被清空。
+          只沿用人工调整值; 旧数据源带来的运营值随数据源清空而清空。
     """
     if output_dir is None:
         output_dir = OUTPUT_DIR
@@ -1008,9 +1010,13 @@ def load_old_report_maps(output_dir=None):
                 old_eta_map[spu] = str(_eta)[:10]
             _nf = p.get('note_fields')
             _nf = _nf if isinstance(_nf, dict) else {}
+            _mg = _nf.get('operator_group_manual') is True
+            _mo = _nf.get('operator_manual') is True
             old_org_map[spu] = {
-                'category': str(_nf.get('operator_group') or p.get('category') or '').strip(),
-                'operator': str(_nf.get('operator') or p.get('operator') or '').strip(),
+                'category': str(_nf.get('operator_group') or '').strip() if _mg else '',
+                'operator': str(_nf.get('operator') or '').strip() if _mo else '',
+                'manual_category': _mg,
+                'manual_operator': _mo,
             }
     except Exception as e:
         print(f"  读取上次 report_data.json 失败(忽略): {e}")
@@ -1021,8 +1027,10 @@ def resolve_org_fields(src_group, src_operator, prev=None):
     """解析运营组 / 运营两个字段。
 
     规则(需求): 款式表本次给出非空值 → 采用款式表值(有变化就更新);
-               款式表给不出值(不在款式表 / E.F 列为空) → 沿用上次记录, 不重新计算。
-    prev: load_old_report_maps() 里的 old_org_map[spu] = {'category':.., 'operator':..}
+               款式表给不出值(不在款式表 / E.F 列为空) → 只沿用页面人工调整过的值;
+               旧数据源带来的运营/运营组随数据源清空而清空, 不再兜底复用。
+    prev: load_old_report_maps() 里的 old_org_map[spu]
+          {'category':.., 'operator':.., 'manual_category': bool, 'manual_operator': bool}
     返回 (运营组, 运营)。
     """
     def _clean(v):
@@ -1030,8 +1038,12 @@ def resolve_org_fields(src_group, src_operator, prev=None):
             return ''
         return v.strip() if isinstance(v, str) else str(v).strip()
     prev = prev if isinstance(prev, dict) else {}
-    group = _clean(src_group) or _clean(prev.get('category'))
-    operator = _clean(src_operator) or _clean(prev.get('operator'))
+    group = _clean(src_group)
+    if not group and prev.get('manual_category'):
+        group = _clean(prev.get('category'))
+    operator = _clean(src_operator)
+    if not operator and prev.get('manual_operator'):
+        operator = _clean(prev.get('operator'))
     return group, operator
 
 
@@ -1071,7 +1083,9 @@ def process_all():
     # 读取上次 report_data.json: 上架DDL(沿用) + 运营/运营组(本次款式表给不出值时沿用)
     old_ddl_map, old_org_map, old_eta_map = load_old_report_maps()
     if old_ddl_map or old_org_map:
-        print(f"  已读取上次 {len(old_ddl_map)} 个SPU的上架DDL / {len(old_org_map)} 个SPU的运营记录 (将沿用)")
+        _manual_org = sum(1 for v in old_org_map.values()
+                          if v.get('manual_category') or v.get('manual_operator'))
+        print(f"  已读取上次 {len(old_ddl_map)} 个SPU的上架DDL / {_manual_org} 个SPU的人工运营调整 (将沿用)")
 
     # SKU 异常确认归档: 已确认「无效SKU」的记录在处理阶段全流程剔除,
     # 保证后台重跑后的结论与网页端即时重算完全一致。
@@ -1487,7 +1501,7 @@ def process_all():
         else:
             source_label = "新增"
 
-        # 运营/运营组: 款式表有值→用它(有变化就更新); 给不出值→沿用上次记录, 避免被清空
+        # 运营/运营组: 款式表有值→用它(有变化就更新); 给不出值→只沿用人工调整值, 旧数据源值随数据源清空
         _grp, _opr = resolve_org_fields(
             tracked.get('group'), tracked.get('operator'), old_org_map.get(spu))
 

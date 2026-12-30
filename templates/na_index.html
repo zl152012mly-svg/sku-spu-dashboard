@@ -1931,8 +1931,8 @@ function anomalyCellHtml(row) {
 // ========== 多选字段筛选 ==========
 const FILTER_FIELDS = [
     {key:'source', label:'来源', get: r => r.source_label || r.source || ''},
-    {key:'category', label:'运营组', get: r => r.operator_group_edit || r.category || '-'},
-    {key:'operator', label:'运营', get: r => r.operator_edit || r.operator || '-'},
+    {key:'category', label:'运营组', get: r => r.operator_group_has_note ? (r.operator_group_edit || '-') : (r.category || '-')},
+    {key:'operator', label:'运营', get: r => r.operator_has_note ? (r.operator_edit || '-') : (r.operator || '-')},
     {key:'pkg', label:'FedEx类型', get: r => r.spu_pkg_type || r.spu_package_type},
     {key:'inv', label:'库存状态', get: r => getInvLabel(r.inv_status || r.spu_inventory_status)},
     {key:'launch', label:'SPU是否需要上架', get: r => getNeedLaunchLabel(r.launch || r.launch_status, r)[0]},
@@ -2178,11 +2178,17 @@ function renderTable() {
         // 读取可编辑字段: 优先 stock_note (实时编辑), 若该 SPU 从未在 stock_note 中出现过
         // 则回退到 report_data 中携带的 note_fields (重新处理时从旧 stock_note 继承的历史值)
         const snRec = spuNotes[spu];
+        // 运营/运营组: 只认页面人工调整过的值(stock_note.field_updated_at 有该字段时间戳),
+        // 避免旧数据源残留的 operator/operator_group 经由 spuNotes 覆盖当前数据源重算结果。
+        const snManual = Object.assign({}, snRec || {});
+        const _fua = (snRec && snRec.field_updated_at) ? snRec.field_updated_at : {};
+        if (!_fua.operator_group) delete snManual.operator_group;
+        if (!_fua.operator) delete snManual.operator;
         // 合并历史继承值(note_fields)与实时编辑值(spuNotes): spuNotes 优先, 逐字段覆盖。
         // 修复: 之前是二选一, 只要该 SPU 在 spuNotes 出现过(哪怕只编辑过备注), 就完全丢弃
         // note_fields 里已继承的 launch_store/launch_completed/operator_group 等, 导致 10 秒轮询
         // 拉回 spuNotes 后这些字段被清空, 表现为"编辑后一会恢复更改之前的内容"。
-        const note = Object.assign({}, p.note_fields || {}, snRec || {});
+        const note = Object.assign({}, p.note_fields || {}, snManual);
         return {
             idx: idx,
             spu: spu,
@@ -2321,14 +2327,17 @@ function renderTable() {
             : '<span style="color:#28a745;font-size:12px;">正常</span>';
 
         // 2) 运营组: 可编辑下拉, 选项来自 style_options.groups, 默认沿用款式表原值
+        // 有人工编辑标记时以人工值为准(含显式清空), 不再回退到旧数据源值
         const groups = (reportData.style_options && reportData.style_options.groups) || [];
-        const operatorGroupCur = row.operator_group_edit || row.category || '';
-        const operatorGroupCell = buildDynamicSelect(row.spu, 'operator_group', operatorGroupCur, groups, row.category || '', row.operator_group_has_note);
+        const operatorGroupCur = row.operator_group_has_note ? (row.operator_group_edit || '') : (row.category || '');
+        const operatorGroupCell = buildDynamicSelect(row.spu, 'operator_group', operatorGroupCur, groups,
+            row.operator_group_has_note ? '' : (row.category || ''), row.operator_group_has_note);
 
         // 3) 运营: 可编辑下拉, 选项来自 style_options.operators
         const operators = (reportData.style_options && reportData.style_options.operators) || [];
-        const operatorCur = row.operator_edit || row.operator || '';
-        const operatorCell = buildDynamicSelect(row.spu, 'operator', operatorCur, operators, row.operator || '', row.operator_has_note);
+        const operatorCur = row.operator_has_note ? (row.operator_edit || '') : (row.operator || '');
+        const operatorCell = buildDynamicSelect(row.spu, 'operator', operatorCur, operators,
+            row.operator_has_note ? '' : (row.operator || ''), row.operator_has_note);
 
         // 4) 上架店铺: 5 个固定选项 + 空选项
         const storeCur = row.launch_store || '';
@@ -2937,15 +2946,33 @@ function handleSaveFail(spu, field, value, err) {
     }
 }
 
-// 将客户端 spuNotes 的运营组/运营编辑值同步回 reportData.products,
-// 使筛选的 get (operator_group_edit || category) 与表格显示使用同一数据源
+// 将客户端 spuNotes 的运营组/运营人工编辑值同步回 reportData.products,
+// 使筛选的 get 与表格显示使用同一数据源; 仅认 field_updated_at 有时间戳的人工编辑,
+// 避免旧数据源残留的 operator/operator_group 污染筛选维度
 function syncNotesToProducts() {
     if (!reportData || !reportData.products) return;
     reportData.products.forEach(function(p) {
         const note = spuNotes[p.spu];
-        if (!note) return;
-        if (note.operator_group !== undefined) { p.operator_group_edit = note.operator_group || ''; p.operator_group_has_note = true; }
-        if (note.operator !== undefined) { p.operator_edit = note.operator || ''; p.operator_has_note = true; }
+        const pf = (p.note_fields && typeof p.note_fields === 'object') ? p.note_fields : {};
+        const fua = (note && note.field_updated_at && typeof note.field_updated_at === 'object') ? note.field_updated_at : {};
+        const hasGrpNote = (note && note.operator_group !== undefined && fua.operator_group)
+            || pf.operator_group_manual === true;
+        const hasOpNote = (note && note.operator !== undefined && fua.operator)
+            || pf.operator_manual === true;
+        if (hasGrpNote) {
+            p.operator_group_edit = (note && note.operator_group !== undefined && fua.operator_group)
+                ? (note.operator_group || '') : (pf.operator_group || '');
+            p.operator_group_has_note = true;
+        } else {
+            delete p.operator_group_edit; delete p.operator_group_has_note;
+        }
+        if (hasOpNote) {
+            p.operator_edit = (note && note.operator !== undefined && fua.operator)
+                ? (note.operator || '') : (pf.operator || '');
+            p.operator_has_note = true;
+        } else {
+            delete p.operator_edit; delete p.operator_has_note;
+        }
     });
 }
 
@@ -2981,10 +3008,17 @@ function loadStockNote() {
                 const spu = key.substring(0, idx);
                 const field = key.substring(idx + 1);
                 if (!merged[spu]) merged[spu] = {};
+                if (!merged[spu].field_updated_at || typeof merged[spu].field_updated_at !== 'object') {
+                    merged[spu].field_updated_at = {};
+                }
                 if (polled[spu] && polled[spu][field] === o.value) {
                     delete localOverrides[key]; // 云端已同步, 解除守卫
                 } else {
                     merged[spu][field] = o.value; // 保留本地值, 不回退
+                    // 乐观更新期间补人工编辑时间戳, 保证运营/运营组的本地值被识别为人工调整
+                    if (!merged[spu].field_updated_at[field]) {
+                        merged[spu].field_updated_at[field] = 'local ' + o.ts;
+                    }
                 }
             }
             spuNotes = merged;
